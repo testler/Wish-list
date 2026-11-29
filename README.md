@@ -19,7 +19,7 @@ A fast, dependency-free wishlist web app styled like a retro arcade game. Visito
   - **Inventory:** search, filters (needs a spot, needs a fix, out of stock, bought), area management and password change.
   - **Add a gift:** a form with a live preview of how visitors will see it. The store name fills in from the link.
   - **Find its spot:** a new gift is hidden until it's placed. Placing it is a binary search run as "which do you want more?" picks, so 170 gifts take about 8 taps. The result shows the neighbours and any gift that changes letter.
-  - **VS picker:** ranks the whole list with five Swiss-style rounds of head-to-head picks, then shows the new top 10 before anything changes.
+  - **Full re-rank:** ranks the whole list from scratch with five Swiss-style rounds of head-to-head picks, then shows the new top 10 before anything changes. Until the first one is applied, the inventory flags the ranks as a rough guess.
   - **Final order:** drag rows by the grip, or move a gift up, down, or to a typed number, with the letter cut-off lines drawn in the list.
   - **Edit a gift:** re-rank, out of stock (hidden but keeps its spot), mark as bought or undo, and delete with a confirmation.
 - **"Needs a fix" checks:** the inventory loads every photo and flags broken or missing photos, missing links and missing prices.
@@ -62,7 +62,7 @@ localStorage     delegated click / change / input / submit listeners (data-actio
 - **Read-modify-write on every save.** Visitors can keep a tab open for days, so writing the tab's in-memory copy would undo everything changed since it loaded. Instead, `mutate()` fetches the latest document, applies one small change to it, and writes the result back. Writes are queued so a double tap can't race itself. Reorders are merged back into the fresh copy by slot, so a purchase made mid-edit isn't lost.
 - **Self-healing data.** The JSON is sometimes edited by hand, so everything passes through `normalize()`: unsafe or duplicate IDs are turned into clean slugs, prices like `"$24.99"` become numbers, rank gaps close up, and gifts that point at a missing area get a placeholder. The first run after this redesign seeds positions from the old letter tiers.
 - **Small on purpose.** JSONBin's free plan caps a document at 100 KB, so flags are stored only when true, the ranking session lives on the admin's device rather than in the shared document, and the whole list (about 170 gifts) sits near 80 KB.
-- **Ranking with fewer taps.** A full pairwise sort of 170 gifts takes about 1,000 comparisons. Five Swiss rounds (about 425 picks) get close, ties are broken by opponents' scores and then the previous order, and the drag-to-reorder screen handles the rest. Placing one new gift is a binary search, about 8 picks.
+- **Ranking with fewer taps.** A full pairwise sort of 170 gifts takes about 1,000 comparisons. Five Swiss rounds (about 425 picks) get close. Every gift starts even in a shuffled order, ties are broken by opponents' scores, and the drag-to-reorder screen handles the rest. Placing one new gift is a binary search, about 8 picks.
 - **Safe rendering.** Views are template strings, and every value from the data store goes through `esc()` before it reaches the DOM. Links and images must use `http(s)` URLs, so a `javascript:` URL in the data can't run.
 - **Hashed admin password.** The password is stored as a salted PBKDF2-SHA-256 hash (Web Crypto API), never as plain text.
 - **No build step.** The site is plain files, so it can be opened, read and deployed as-is.
@@ -109,6 +109,7 @@ The whole wishlist is one JSON document:
 | `kind` | `useful` or `fun`, used by the quiz. Gifts without one match either answer. |
 | `purchased`, `purchasedAt`, `boughtRank`, `boughtTier` | Set when someone marks the gift as bought. |
 | `outOfStock` | Hidden from visitors, but keeps its `pos` so it returns to the same place. |
+| `rankedAt` | Top-level timestamp of the last full re-rank. Until it exists, the inventory says the ranks are only a rough guess. |
 | `rank` | Legacy letter, kept in step with `pos` so an older copy of the site still shows sensible tiers. |
 
 Flags are only stored when true. Fields the app doesn't recognise are kept as they are.

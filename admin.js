@@ -143,7 +143,7 @@
 
     const rankStatus = () => {
         const s = loadSession();
-        if (!s) return ['Not started', 'Rank everything'];
+        if (!s) return W.record.rankedAt ? ['Start fresh', 'Rank every gift again'] : ['Not done yet', 'Rank every gift'];
         const st = sessionState(s);
         return st.done ? ['Ready to apply', 'All rounds done'] : [`Round ${st.round} of ${ROUNDS}`, 'Pick up where you left off'];
     };
@@ -171,8 +171,11 @@
                 ${wait.length ? `<a class="banner" href="${link('admin/place/', { id: wait[0].id })}">
                     <span class="banner-title">${wait.length} GIFT${wait.length === 1 ? '' : 'S'} NEED${wait.length === 1 ? 'S' : ''} A SPOT ▶</span>
                     <span class="banner-text">Visitors won't see ${wait.length === 1 ? 'it' : 'them'} until placed. About ${Math.max(1, Math.ceil(Math.log2(W.live.length + 1)))} quick picks each.</span></a>` : ''}
+                ${!W.record.rankedAt && !loadSession() && W.live.length > 1 ? `<a class="banner" href="${link('admin/rank/')}">
+                    <span class="banner-title">YOUR RANKS ARE A ROUGH GUESS ▶</span>
+                    <span class="banner-text">The numbers came from your old letters, cheapest first. A full re-rank sets them for real: about ${ROUNDS * Math.floor(W.live.length / 2)} quick picks, and you can stop any time.</span></a>` : ''}
                 <div class="tools">
-                    <a class="tool" href="${link('admin/rank/')}"><span class="tool-kicker" style="color:var(--gold)">VS PICKER</span><span class="tool-main">${rankMain}</span><span class="tool-sub">${rankSub}</span></a>
+                    <a class="tool" href="${link('admin/rank/')}"><span class="tool-kicker" style="color:var(--gold)">FULL RE-RANK</span><span class="tool-main">${rankMain}</span><span class="tool-sub">${rankSub}</span></a>
                     <a class="tool" href="${link('admin/order/')}"><span class="tool-kicker" style="color:var(--cyan)">FINAL ORDER</span><span class="tool-main">${W.live.length} ranked</span><span class="tool-sub">Drag to fine-tune</span></a>
                 </div>
                 <div class="field-row"><label class="field-label" for="inv-search">FIND</label>
@@ -419,7 +422,7 @@
 
     // ---------- VS picker: rank everything with Swiss-style rounds ----------
     // Each round pairs gifts with similar scores. A win is 1 point, "too close" is half a point each.
-    // The final order sorts by points, then by the points of the gifts each one played, then by the old order.
+    // The final order sorts by points, then by the points of the gifts each one played, then by the shuffled starting order.
     // Progress lives on this device only, to keep the shared bin small.
 
     const loadSession = () => {
@@ -491,14 +494,14 @@
         const s = loadSession();
         if (!s) {
             const n = W.live.length, picks = ROUNDS * Math.floor(n / 2);
-            return `${head({ title: 'VS PICKER', sub: 'Rank everything with quick head-to-head picks.' })}
+            return `${head({ title: 'FULL RE-RANK', sub: 'Rank every gift from scratch with quick head-to-head picks.' })}
                 <div class="admin">
                     <div class="panel" style="display:flex;flex-direction:column;gap:12px;font-size:16px;line-height:1.45">
                         <p><strong>${ROUNDS} rounds, about ${picks} picks</strong> for your ${n} gifts. That's around ${Math.round(picks * 3.5 / 60)} minutes.</p>
-                        <p class="muted">Each round pairs gifts with similar scores, so the picks get harder as you go. Progress saves on this phone after every pick, so you can stop any time.</p>
-                        <p class="muted">When you finish, you'll see the new order before anything changes.</p>
+                        <p class="muted">Every gift starts even, so your current numbers don't count. Each round pairs gifts with similar scores, so the picks get harder as you go.</p>
+                        <p class="muted">Progress saves on this phone after every pick, so you can stop any time. The site keeps its current order until you finish and apply the new one.</p>
                     </div>
-                    <button class="btn btn-gold" type="button" data-action="rank-start" style="min-height:60px;font-size:13px"${n < 2 ? ' disabled' : ''}>▶ START RANKING</button>
+                    <button class="btn btn-gold" type="button" data-action="rank-start" style="min-height:60px;font-size:13px"${n < 2 ? ' disabled' : ''}>▶ START FULL RE-RANK</button>
                 </div>`;
         }
         settle(s);
@@ -890,7 +893,13 @@
         },
 
         'rank-start': () => {
-            const s = { v: 1, started: now(), seed: W.live.map(x => x.id), rounds: [] };
+            // Shuffle, so every gift starts even and the old order doesn't decide first-round pairs or ties
+            const seed = W.live.map(x => x.id);
+            for (let k = seed.length - 1; k > 0; k--) {
+                const j = Math.floor(Math.random() * (k + 1));
+                [seed[k], seed[j]] = [seed[j], seed[k]];
+            }
+            const s = { v: 1, started: now(), seed, rounds: [] };
             settle(s);
             if (!saveSession(s)) toast("This browser won't save progress, so finish in one go.");
             rankUi.last = '';
@@ -922,7 +931,7 @@
             el.disabled = true;
             try {
                 const order = finalOrder(s);
-                await mutate(rec => mergeOrder(rec, order));
+                await mutate(rec => { mergeOrder(rec, order); rec.rankedAt = now(); });
                 store.del(SESSION_KEY);
                 flash('New order applied. Fine-tune anything here.');
                 go('admin/order/');
