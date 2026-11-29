@@ -1,57 +1,38 @@
+/* Josh's Wishlist: the data layer, shared pieces, and the visitor pages.
+   admin.js loads after this file on admin pages and adds the admin screens. */
 (() => {
     'use strict';
 
     // Config
     const BIN_URL = 'https://api.jsonbin.io/v3/b/68bd0199ae596e708fe558a8';
     const KEY = '$2a$10$qCWunkuQ.RvrVSMrdAzXA.h.BWSmvB6NkAIaEXVd5rUQ7E4RzwCyq';
-    const RANKS = ['S', 'A', 'B', 'C'];
-    const DEFAULT_COLOR = '#f97316';
+    // The site root, worked out from where this script lives, so links work on localhost and on GitHub Pages
+    const ROOT = (() => { try { return new URL('.', document.currentScript.src).href; } catch { return `${location.origin}/`; } })();
+    const PAGE = document.body.dataset.page || 'home';
     const PBKDF2_ITERATIONS = 100000;
     const SAVE_FAIL = "Couldn't save. Check your connection and try again.";
-    const SFX = {
-        open: 'sounds/super_mario_bros_mushroom_sound_effect_58k.mp3',
-        secret: 'sounds/ringtones-zelda-1.mp3',
-        purchase: 'sounds/zelda-chest-opening-and-item-catch.mp3'
-    };
-    const TIERS = { S: ['Dream', 'Dream gift'], A: ['Want', 'Really want'], B: ['Like', 'Would like'], C: ['Maybe', 'Nice to have'] };
+    const DEFAULT_COLOR = '#f97316';
+    const LETTERS = ['S', 'A', 'B', 'C'];
+    const TIER_NAMES = { S: 'Dream gift', A: 'Really want', B: 'Would like', C: 'Nice to have' };
+    const BANDS = [
+        { id: '', label: 'Any price', min: 0, max: Infinity },
+        { id: 'u20', label: 'Under $20', words: 'Under $20', min: 0, max: 20, flavor: 'A few coins' },
+        { id: '20-50', label: '$20–50', words: '$20 to $50', min: 20, max: 50, flavor: 'A modest purse' },
+        { id: '50-100', label: '$50–100', words: '$50 to $100', min: 50, max: 100, flavor: 'A heavy sack of gold' },
+        { id: '100', label: '$100+', words: '$100 or more', min: 100, max: Infinity, flavor: "A dragon's hoard" }
+    ];
+    const NO_AREA = '_none';
+    const WORLD_COLORS = ['#7CFF9B', '#FFD23F', '#FF7F7F', '#4FD8FF', '#FF9DE2', '#B79CFF', '#FFBF7F', '#7FE3D0'];
 
     // State
-    let route = 'list', query = '', admin = false, adminTab = 'items';
-    let budget = 0, project = '', showBought = false;
     let record = {}, items = [], projects = [];
-    let taps = 0, lastTap = 0;
-    let sheetId = null, sheetMode = 'view', justBought = null;
+    let live = [], ranks = new Map(); // live = gifts visitors can see, best first; ranks: id -> { rank, tier }
+    let offline = false;
+    const ui = { how: false, quiz: { step: 0, page: 0 } };
 
     // Utils
     const $ = id => document.getElementById(id);
-    const $$ = sel => document.querySelectorAll(sel);
-    const toast = msg => {
-        const stack = $('toast-stack');
-        const el = document.createElement('div');
-        el.className = 'toast';
-        el.textContent = msg;
-        stack.appendChild(el);
-        // Re-open as a popover so toasts land in the top layer, above an open item sheet
-        try { if (stack.matches(':popover-open')) stack.hidePopover(); stack.showPopover(); } catch {}
-        setTimeout(() => {
-            el.remove();
-            if (!stack.children.length) try { stack.hidePopover(); } catch {}
-        }, 3000);
-    };
-    const sfx = file => {
-        try {
-            const a = new Audio(file);
-            a.volume = 0.05;
-            a.play().catch(() => {});
-        } catch {}
-    };
-    const store = {
-        get: (k, fallback) => { try { const v = localStorage.getItem(k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
-        set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
-        del: k => { try { localStorage.removeItem(k); } catch {} }
-    };
-
-    // Everything from the bin goes through esc() before it touches innerHTML
+    const app = $('app');
     const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
     // Only http(s) and relative links, so a stray "javascript:" URL can't run
     const safeUrl = v => {
@@ -60,7 +41,7 @@
     };
     const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
     const slug = v => String(v ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'item';
+        .replace(/[^a-z0-9]+/g, '-').slice(0, 60).replace(/^-+|-+$/g, '') || 'item';
     const SAFE_ID = /^[A-Za-z0-9_-]+$/;
     const uniqueId = (base, taken) => {
         let id = base, n = 2;
@@ -80,14 +61,84 @@
         if (/^#[0-9a-f]{3}$/i.test(c)) return '#' + [...c.slice(1)].map(x => x + x).join('');
         return DEFAULT_COLOR;
     };
+    const money = n => (n ? `$${n % 1 ? n.toFixed(2) : n}` : 'Price?');
+    const store = {
+        get: (k, fallback) => { try { const v = localStorage.getItem(k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
+        set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+        del: k => { try { localStorage.removeItem(k); } catch {} }
+    };
+    const session = {
+        get: k => { try { return sessionStorage.getItem(k); } catch { return null; } },
+        set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} }
+    };
 
-    // Self-heal whatever is in the bin: unsafe or duplicate ids, string prices, odd ranks,
-    // items pointing at projects that no longer exist. Unknown fields are kept as-is.
+    const toast = msg => {
+        const stack = $('toast-stack');
+        if (!stack) return;
+        const el = document.createElement('div');
+        el.className = 'toast';
+        el.textContent = msg;
+        stack.appendChild(el);
+        // Re-open as a popover so toasts land in the top layer, above an open gift sheet
+        try { if (stack.matches(':popover-open')) stack.hidePopover(); stack.showPopover(); } catch {}
+        setTimeout(() => {
+            el.remove();
+            if (!stack.children.length) try { stack.hidePopover(); } catch {}
+        }, 3200);
+    };
+
+    // Original 8-bit bleeps, made in the browser (no sound files)
+    let audio;
+    const TUNES = {
+        open: [[660, 0, 0.06], [990, 0.06, 0.08]],
+        pick: [[523, 0, 0.05], [784, 0.05, 0.06]],
+        buy: [[523, 0, 0.08], [659, 0.08, 0.08], [784, 0.16, 0.08], [1047, 0.24, 0.18]],
+        unlock: [[392, 0, 0.1], [523, 0.1, 0.1], [659, 0.2, 0.1], [784, 0.3, 0.22]]
+    };
+    const sfx = name => {
+        try {
+            audio ||= new (window.AudioContext || window.webkitAudioContext)();
+            const t0 = audio.currentTime + 0.01;
+            (TUNES[name] || []).forEach(([freq, start, dur]) => {
+                const osc = audio.createOscillator(), gain = audio.createGain();
+                osc.type = 'square';
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(0.035, t0 + start);
+                gain.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur);
+                osc.connect(gain).connect(audio.destination);
+                osc.start(t0 + start);
+                osc.stop(t0 + start + dur + 0.02);
+            });
+        } catch {}
+    };
+
+    // Ranks: every ranked gift has a `pos`. Visitors see the ones that aren't bought or out of stock,
+    // numbered 1..n, and the letters split that list into four equal quarters (extras go to the top letters).
+    const isRanked = i => i.pos != null;
+    const isLive = i => isRanked(i) && !i.purchased && !i.outOfStock;
+    const byPos = (a, b) => a.pos - b.pos;
+    const tierSizes = n => [0, 1, 2, 3].map(k => Math.floor(n / 4) + (k < n % 4 ? 1 : 0));
+    const tierRanges = n => {
+        let from = 1;
+        return tierSizes(n).map((size, k) => {
+            const t = { l: LETTERS[k], name: TIER_NAMES[LETTERS[k]], from, to: from + size - 1 };
+            from += size;
+            return t;
+        });
+    };
+    const tierFor = (rank, n) => (tierRanges(n).find(t => rank <= t.to) || { l: 'C' }).l;
+    const liveOf = list => list.filter(isLive).sort(byPos);
+
+    const flag = (o, k, on) => { if (on) o[k] = true; else delete o[k]; };
+
+    // Self-heal whatever is in the bin: unsafe or duplicate ids, string prices, items pointing at
+    // projects that no longer exist, gaps in the rank order. Unknown fields are kept as they are.
+    // Flags are only stored when true, to keep the bin small (JSONBin's free plan caps it at 100 KB).
     const normalize = raw => {
         const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
         const projIds = new Set(), renamed = new Map();
         const projs = (Array.isArray(rec.projects) ? rec.projects : []).filter(p => p && typeof p === 'object').map(p => {
-            const name = String(p.name || p.id || 'Untitled Project').trim();
+            const name = String(p.name || p.id || 'Untitled area').trim();
             const id = cleanId(p.id, name, projIds);
             if (p.id != null && !renamed.has(String(p.id))) renamed.set(String(p.id), id);
             return { ...p, id, name, description: String(p.description ?? ''), icon: String(p.icon || '📦'), color: toColor(p.color) };
@@ -95,31 +146,49 @@
         const itemIds = new Set();
         const its = (Array.isArray(rec.items) ? rec.items : []).filter(i => i && typeof i === 'object').map(i => {
             const title = String(i.title || i.name || 'Untitled').trim();
-            const rank = String(i.rank ?? '').trim().toUpperCase();
+            const legacy = String(i.rank ?? '').trim().toUpperCase();
             const ref = String(i.project ?? '').trim();
-            return {
+            const out = {
                 ...i,
                 id: cleanId(i.id, title, itemIds),
                 title,
                 price: toPrice(i.price),
-                rank: RANKS.includes(rank) ? rank : 'A',
+                rank: LETTERS.includes(legacy) ? legacy : 'A',
                 project: ref ? renamed.get(ref) || (SAFE_ID.test(ref) ? ref : slug(ref)) : '',
                 vendor: String(i.vendor ?? '').trim(),
                 image: String(i.image ?? '').trim(),
                 url: String(i.url || i.links?.[0]?.url || '').trim(),
                 why: String(i.why ?? '').trim(),
-                notes: String(i.notes ?? '').trim(),
-                purchased: i.purchased === true || i.purchased === 'true'
+                notes: String(i.notes ?? '').trim()
             };
+            const pos = Number(i.pos);
+            if (i.pos != null && Number.isFinite(pos) && pos > 0) out.pos = pos; else delete out.pos;
+            flag(out, 'purchased', i.purchased === true || i.purchased === 'true');
+            flag(out, 'outOfStock', i.outOfStock === true);
+            if (i.kind !== 'useful' && i.kind !== 'fun') delete out.kind;
+            if (!out.purchased) { delete out.purchasedAt; delete out.boughtRank; delete out.boughtTier; }
+            return out;
         });
         its.forEach(i => {
             if (!i.project || projIds.has(i.project)) return;
             projIds.add(i.project);
             projs.push({
                 id: i.project, name: i.project.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
-                description: 'Auto-created', icon: '📦', color: DEFAULT_COLOR
+                description: '', icon: '📦', color: DEFAULT_COLOR
             });
         });
+
+        const at = new Map(its.map((it, k) => [it, k]));
+        if (!its.some(isRanked)) {
+            // First run after the redesign: seed the order from the old letter tiers, cheapest first in each
+            [...its].sort((a, b) => LETTERS.indexOf(a.rank) - LETTERS.indexOf(b.rank) || a.price - b.price || at.get(a) - at.get(b))
+                .forEach((it, k) => { it.pos = k + 1; });
+        } else {
+            its.filter(isRanked).sort((a, b) => a.pos - b.pos || at.get(a) - at.get(b)).forEach((it, k) => { it.pos = k + 1; });
+        }
+        // Keep the old letter field in step, so an older copy of the site still shows sensible tiers
+        const visible = liveOf(its);
+        visible.forEach((it, k) => { it.rank = tierFor(k + 1, visible.length); });
         return { ...rec, items: its, projects: projs };
     };
 
@@ -143,17 +212,21 @@
         record = rec;
         items = rec.items;
         projects = rec.projects;
-        store.set('wishlist-items', items);
-        store.set('wishlist-projects', projects);
+        live = liveOf(items);
+        ranks = new Map(live.map((it, k) => [it.id, { rank: k + 1, tier: tierFor(k + 1, live.length) }]));
+        store.set('wishlist-cache', { items, projects });
     };
 
     const load = async () => {
         store.del('wishlist-secret'); // older versions cached the admin password here in plain text
         try {
             apply(await fetchRecord());
+            offline = false;
         } catch {
-            apply(normalize({ items: store.get('wishlist-items', []), projects: store.get('wishlist-projects', []) }));
-            toast(items.length ? "Can't reach the wishlist server. Showing your last saved copy." : "Couldn't load the wishlist. Try refreshing.");
+            const cached = store.get('wishlist-cache', null) || { items: store.get('wishlist-items', []), projects: store.get('wishlist-projects', []) };
+            apply(normalize(cached));
+            offline = true;
+            toast(items.length ? "Can't reach the wishlist server. Showing the last copy this phone saw." : "Couldn't load the wishlist. Try refreshing.");
         }
     };
 
@@ -186,7 +259,6 @@
         return { salt, iterations: PBKDF2_ITERATIONS, hash: await hashPass(pass, salt) };
     };
     const setAuth = auth => rec => { rec.auth = auth; delete rec.secret; delete rec.adminSecret; };
-
     // A plain-text `secret` in the bin still works (and doubles as a reset: type a new one in on jsonbin.io).
     // It is swapped for a hash as soon as it's used to log in.
     const checkPass = async pass => {
@@ -201,188 +273,452 @@
         return await hashPass(pass, auth.salt, auth.iterations) === auth.hash;
     };
 
-    // URL: filters and the open item live in the query string so any view can be shared as a link
-    const readUrl = () => {
-        const p = new URLSearchParams(location.search);
-        const r = p.get('route') || '';
-        route = r === 'admin' || r === 'admin-login' ? r : 'list';
-        budget = Number(p.get('budget')) || 0;
-        project = p.get('project') || '';
-        showBought = p.get('bought') === '1';
-        // Links from the old multi-page version of the site
-        if (r === 'under-20') budget = 20;
-        if (r === '30-items') budget = 30;
-        if (r === 'purchased') showBought = true;
-        if (r.startsWith('project-')) project = r.slice('project-'.length);
-        return p.get('item');
+    // URLs: each view has its own path; filters and the open gift live in the query string
+    const params = () => new URLSearchParams(location.search);
+    const link = (path, query = {}) => {
+        const u = new URL(path, ROOT);
+        Object.entries(query).forEach(([k, v]) => { if (v != null && v !== '') u.searchParams.set(k, v); });
+        return u.pathname + u.search;
     };
-
-    const writeUrl = (push, item = sheetId) => {
+    const setParams = (updates, push = false, state = null) => {
         try {
-            const p = new URLSearchParams();
-            if (route !== 'list') p.set('route', route);
-            else {
-                if (budget) p.set('budget', budget);
-                if (project) p.set('project', project);
-                if (showBought) p.set('bought', '1');
-                if (item) p.set('item', item);
-            }
+            const p = params();
+            Object.entries(updates).forEach(([k, v]) => (v == null || v === '' ? p.delete(k) : p.set(k, v)));
             const qs = p.toString();
-            history[push ? 'pushState' : 'replaceState']({ sheet: Boolean(push && item) }, '', location.pathname + (qs ? `?${qs}` : ''));
+            history[push ? 'pushState' : 'replaceState'](push ? state : history.state, '', location.pathname + (qs ? `?${qs}` : ''));
         } catch {} // some browsers refuse history updates on file:// pages
     };
 
-    const go = to => {
-        if (to === 'admin' && !admin) to = 'admin-login';
-        if (route === to) return;
-        route = to;
-        writeUrl(true, null);
-        window.scrollTo(0, 0);
-        render();
+    // Shared pieces
+    const PH = '<span class="ph" aria-hidden="true">?</span>';
+    const photo = it => {
+        const u = safeUrl(it.image);
+        return u ? `<img src="${esc(u)}" alt="" loading="lazy" data-fallback>` : PH;
     };
-
-    // Rendering helpers
-    const imgState = new Map(); // image url -> 'pending' | 'ok' | 'bad'
-    const money = n => `$${n % 1 ? n.toFixed(2) : n}`;
+    const badge = tier => `<span class="badge t-${tier}">${tier}</span>`;
     const projectOf = it => projects.find(p => p.id === it.project);
-    const glyph = (it, hidden) => `<span class="tile-glyph" aria-hidden="true"${hidden ? ' hidden' : ''}>${esc(projectOf(it)?.icon || '🎁')}</span>`;
-    const media = (it, alt = '') => {
-        const img = safeUrl(it.image);
-        // imgState is only filled in on the admin dashboard, where every photo gets checked
-        return img && imgState.get(img) !== 'bad'
-            ? `<img src="${esc(img)}" alt="${esc(alt)}" loading="lazy" onerror="this.nextElementSibling.hidden=false; this.remove()">${glyph(it, true)}`
-            : glyph(it);
+    const areaKey = it => it.project || NO_AREA;
+    const areaName = id => (id === NO_AREA ? 'Other gifts' : projects.find(p => p.id === id)?.name || id);
+    const bandOf = id => BANDS.find(b => b.id === (id || '')) || BANDS[0];
+    const inBand = (it, band) => it.price >= band.min && it.price < band.max;
+
+    const topbar = ({ title, cls = '', sub = '', back = true, extra = '' }) => `<header class="topbar">
+            ${back ? `<a class="back" href="${link('')}">◀ CHANGE VIEW</a>` : ''}
+            <div class="admin-head">
+                <h1 class="view-title ${cls}">${title}</h1>
+                ${sub ? `<p class="view-sub">${sub}</p>` : ''}
+            </div>
+            ${extra}
+        </header>`;
+
+    const priceChips = current => `<div class="chips" role="group" aria-label="Price range">${BANDS.map(b =>
+        `<button class="chip" type="button" data-action="price" data-band="${b.id}" aria-pressed="${b.id === current}">${b.label}</button>`).join('')}</div>`;
+
+    // Areas that have gifts right now, biggest first
+    const areaCounts = (list = live) => {
+        const counts = new Map();
+        list.forEach(i => counts.set(areaKey(i), (counts.get(areaKey(i)) || 0) + 1));
+        return [...counts].sort((a, b) => b[1] - a[1] || areaName(a[0]).localeCompare(areaName(b[0])));
     };
-    const matches = i => !query || `${i.title} ${i.vendor} ${i.why} ${projectOf(i)?.name || ''}`.toLowerCase().includes(query.toLowerCase());
-    const inFilters = i => (!budget || i.price <= budget) && (!project || i.project === project) && matches(i);
-    const filtered = () => Boolean(budget || project || query);
+    const areaSelect = current => `<div class="field-row">
+            <label class="field-label" for="area">AREA</label>
+            <select id="area" class="select" data-change="area">
+                <option value="">All areas</option>
+                ${areaCounts().map(([id, n]) => `<option value="${esc(id)}"${id === current ? ' selected' : ''}>${esc(areaName(id))} (${n})</option>`).join('')}
+            </select>
+        </div>`;
 
-    // The tier list
-    const tile = it => `<button class="tile${it.purchased ? ' is-bought' : ''}" data-action="open" data-id="${esc(it.id)}"
-        aria-label="${esc(it.title)}, ${money(it.price)}${it.purchased ? ', already bought' : ''}">
-        <span class="tile-media">${media(it)}${it.purchased ? '<span class="tag">Bought</span>' : ''}</span>
-        <span class="tile-name">${esc(it.title)}</span><span class="tile-price">${money(it.price)}</span></button>`;
-
-    const renderTiers = () => {
-        const shown = items.filter(inFilters);
-        const open = shown.filter(i => !i.purchased).length;
-        const bought = shown.length - open;
-        const empty = filtered() ? 'Nothing here with these filters' : 'Nothing here yet';
-
-        // Empty tiers are left out so a filtered list doesn't fill up with "nothing here" rows
-        const rows = RANKS.map(r => [r, shown.filter(i => i.rank === r && (showBought || !i.purchased))
-            .sort((a, b) => (a.purchased - b.purchased) || (a.price - b.price))]).filter(([, row]) => row.length);
-        $('tiers').innerHTML = rows.length ? rows.map(([r, row]) => `<div class="tier" role="group" aria-label="${r} tier, ${TIERS[r][1]}">
-                <div class="tier-label tier-${r}"><span class="tier-badge"><span class="tier-letter">${r}</span><span class="tier-word">${TIERS[r][1]}</span></span></div>
-                <div class="tier-items">${row.map(tile).join('')}</div></div>`).join('')
-            : `<p class="tier-empty">${empty}</p>`;
-
-        const proj = projects.find(p => p.id === project);
-        const where = `${budget ? ` up to $${budget}` : ''}${proj ? ` in ${proj.name}` : ''}${query ? ` matching “${query}”` : ''}`;
-        $('summary').textContent = open ? `${open} gift idea${open === 1 ? '' : 's'}${where}` : `No gift ideas${where}`;
-        $('clear-filters').hidden = !filtered();
-
-        const note = proj && proj.description !== 'Auto-created' ? proj.description : '';
-        $('project-note').textContent = note;
-        $('project-note').hidden = !note;
-
-        const toggle = $('toggle-bought');
-        toggle.hidden = !bought;
-        toggle.textContent = showBought ? `Hide the ${bought} already bought` : `Show ${bought} already bought`;
+    const giftRow = it => {
+        const r = ranks.get(it.id);
+        return `<button class="row" type="button" data-action="open" data-id="${esc(it.id)}">
+                <span class="row-media">${photo(it)}</span>
+                <span class="row-body">
+                    <span class="row-meta"><span class="rank">#${r.rank}</span>${badge(r.tier)}<span class="tname">${TIER_NAMES[r.tier]}</span></span>
+                    <span class="row-title clamp2">${esc(it.title)}</span>
+                    ${it.why ? `<span class="row-why clamp2">${esc(it.why)}</span>` : ''}
+                    <span class="row-price">${money(it.price)}</span>
+                </span>
+            </button>`;
     };
 
-    let chipKey = '', optionKey = '';
-    const renderChips = () => {
-        const openCount = id => items.filter(i => i.project === id && !i.purchased).length;
-        const sorted = [...projects].sort((a, b) => openCount(b.id) - openCount(a.id));
-        const inBudget = id => items.filter(i => i.project === id && !i.purchased && (!budget || i.price <= budget)).length;
-        const key = sorted.map(p => `${p.id}:${p.name}:${p.icon}`).join('|');
-        if (key !== chipKey) { // only rebuild when projects change, so keyboard focus stays put
-            chipKey = key;
-            $('project-chips').innerHTML = `<button class="chip" data-action="project" data-project="">All projects</button>` +
-                sorted.map(p => `<button class="chip" data-action="project" data-project="${esc(p.id)}">${esc(p.icon)} ${esc(p.name)}</button>`).join('');
+    const emptyBox = msg => `<div class="empty"><div class="empty-title">NO GIFTS HERE</div><p>${msg}</p></div>`;
+    const listFoot = text => `<div class="list-foot">${text ? `<p>${text}</p>` : ''}
+            <a class="link-strong" href="${link('bought/')}">See what's been bought</a></div>`;
+    const giftsWord = n => `${n} gift${n === 1 ? '' : 's'}`;
+
+    // Pages
+    const pages = {};
+    const layouts = { home: 'is-narrow', quiz: 'is-narrow', bought: 'is-narrow', top: 'is-wide', hobbies: 'is-wide', value: 'is-wide' };
+
+    const PATHS = [
+        { to: 'top/', label: 'Order by most wanted', hint: 'Every gift, from #1 on down', bg: '#2A1E2E',
+            icon: '<path fill="#FF7F7F" d="M4 0h1v2h-1zM3 2h3v1h-3zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM2 6h2v1h-2zM5 6h2v1h-2zM1 7h2v1h-2zM6 7h2v1h-2zM1 8h1v1h-1zM7 8h1v1h-1z"/>' },
+        { to: 'hobbies/', label: 'Order by area of interest', hint: 'Garden, D&amp;D, the Japan trip and more', bg: '#14283A',
+            icon: '<path fill="#4FD8FF" d="M2 0h5v1h-5zM1 1h7v1h-7zM0 2h3v2h-3zM6 2h3v2h-3zM1 4h7v1h-7zM2 5h5v1h-5zM3 6h3v1h-3zM4 7h1v2h-1z"/>' },
+        { to: 'value/', label: 'Best bang for the buck', hint: "Things I really want that don't cost much", bg: '#2E2814',
+            icon: '<path fill="#FFD23F" d="M2 0h5v1h-5zM1 1h7v1h-7zM0 2h9v5h-9zM1 7h7v1h-7zM2 8h5v1h-5z"/><path fill="#2E2814" d="M4 2h1v5h-1z"/>' },
+        { to: 'quiz/', label: 'Help me choose with a quiz', hint: '3 quick questions, 3 gift ideas', bg: '#14301E',
+            icon: '<path fill="#7CFF9B" d="M2 0h5v1h-5zM1 1h2v1h-2zM6 1h2v1h-2zM5 2h2v1h-2zM4 3h2v1h-2zM3 4h2v2h-2zM3 7h2v2h-2z"/>' }
+    ];
+
+    pages.home = () => `<div class="home">
+            <div class="title-block">
+                <div class="tier-dots" aria-hidden="true">${LETTERS.map(l => `<span class="t-${l}"></span>`).join('')}</div>
+                <div class="kicker" aria-hidden="true">JOSH'S</div>
+                <h1 class="wordmark"><span class="sr-only">Josh's </span>WISH<br>LIST</h1>
+                <div class="coin-count">${live.length} GIFT${live.length === 1 ? '' : 'S'} LEFT</div>
+            </div>
+            <div class="question">
+                <div class="question-kicker">▶ CHOOSE YOUR PATH</div>
+                <h2>How do you want to browse my wishlist?</h2>
+            </div>
+            <nav class="paths" aria-label="Ways to browse">
+                ${PATHS.map(p => `<a class="path" href="${link(p.to)}">
+                    <span class="path-icon" style="background:${p.bg}"><svg viewBox="0 0 9 9" shape-rendering="crispEdges" aria-hidden="true">${p.icon}</svg></span>
+                    <span class="path-text"><span class="path-label">${p.label}</span><span class="path-hint">${p.hint}</span></span>
+                    <span class="path-cur" aria-hidden="true">▶</span>
+                </a>`).join('')}
+            </nav>
+            <div class="home-foot">
+                <a class="bought-link" href="${link('bought/')}"><strong>See what's already been bought</strong><span>Bought gifts are hidden from the lists</span></a>
+                <div class="copyright">© ${new Date().getFullYear()} · PRESS ANY PATH</div>
+            </div>
+        </div>`;
+
+    pages.top = () => {
+        const p = params(), band = bandOf(p.get('price')), area = p.get('area') || '';
+        const shown = live.filter(i => inBand(i, band) && (!area || areaKey(i) === area));
+        const groups = tierRanges(live.length)
+            .map(t => ({ ...t, list: shown.filter(i => ranks.get(i.id).tier === t.l) }))
+            .filter(g => g.list.length);
+        return `${topbar({
+                title: 'HIGH SCORES',
+                sub: 'Order by most wanted. #1 is the gift I want most.',
+                extra: `<div class="filters">${priceChips(band.id)}${areaSelect(area)}</div>`
+            })}
+            ${groups.map(g => `<section class="tier-group" aria-labelledby="tier-${g.l}">
+                <div class="tier-head">
+                    <div class="tier-block t-${g.l}" aria-hidden="true">${g.l}</div>
+                    <div><h2 id="tier-${g.l}">${g.l} · ${g.name}</h2><span class="tier-range">RANKS #${g.from}–${g.to}</span></div>
+                </div>
+                <div class="rows">${g.list.map(giftRow).join('')}</div>
+            </section>`).join('')}
+            ${shown.length ? '' : emptyBox('Nothing matches that price and area. Try another price or "All areas".')}
+            ${listFoot(`Showing ${giftsWord(shown.length)}. Bought gifts are hidden automatically.`)}`;
+    };
+
+    const worldList = () => areaCounts().map(([id, count], k) => {
+        const proj = projects.find(p => p.id === id);
+        return { id, count, n: k + 1, c: WORLD_COLORS[k % WORLD_COLORS.length], name: areaName(id), d: proj?.description || '' };
+    });
+
+    pages.hobbies = () => {
+        const p = params(), worlds = worldList();
+        const cur = worlds.find(w => w.id === p.get('world'));
+        if (!cur) {
+            return `${topbar({ title: 'WORLD SELECT', sub: 'Order by area of interest. Each world is one of my hobbies or projects. Pick one to see its gifts.' })}
+                <div class="worlds">${worlds.map(w => `<button class="world" type="button" data-action="world" data-world="${esc(w.id)}">
+                        <span class="world-band" style="background:${w.c}" aria-hidden="true"></span>
+                        <span class="world-num" style="color:${w.c}">WORLD ${w.n}</span>
+                        <span class="world-name">${esc(w.name)}</span>
+                        <span class="world-count">${giftsWord(w.count)}</span>
+                    </button>`).join('')}</div>
+                ${worlds.length ? '' : emptyBox('The list is empty right now.')}
+                ${listFoot('Bought gifts are hidden automatically.')}`;
         }
-        // Phones get a dropdown instead of the chips, with how many gifts each project has
-        const optKey = key + sorted.map(p => inBudget(p.id)).join();
-        if (optKey !== optionKey) {
-            optionKey = optKey;
-            $('project-select').innerHTML = `<option value="">All projects</option>` +
-                sorted.map(p => `<option value="${esc(p.id)}">${esc(p.icon)} ${esc(p.name)} (${inBudget(p.id)})</option>`).join('');
-        }
-        $('project-select').value = project;
-        $$('[data-action="budget"]').forEach(c => c.setAttribute('aria-pressed', String((Number(c.dataset.budget) || 0) === budget)));
-        $$('[data-action="project"]').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.project === project)));
+        const band = bandOf(p.get('price'));
+        const shown = live.filter(i => areaKey(i) === cur.id && inBand(i, band));
+        return `<header class="topbar">
+                <button class="back" type="button" data-action="worlds">◀ ALL WORLDS</button>
+                <div class="world-head">
+                    <span class="world-kicker" style="color:${cur.c}">WORLD ${cur.n}</span>
+                    <h1>${esc(cur.name)}</h1>
+                    ${cur.d ? `<p class="view-sub">${esc(cur.d)}</p>` : ''}
+                </div>
+                ${priceChips(band.id)}
+            </header>
+            <div class="rows" style="padding-top:16px">${shown.map(giftRow).join('')}</div>
+            ${shown.length ? '' : emptyBox('Nothing in this world at that price. Try another price.')}
+            ${listFoot('Sorted by how much I want each one.')}`;
     };
 
-    // Item sheet
+    // Power: how much I want it (squared, so wants count extra) divided by the price
+    const power = it => {
+        const want = live.length + 1 - ranks.get(it.id).rank;
+        return it.price > 0 ? (want * want) / it.price : 0;
+    };
+
+    pages.value = () => {
+        const p = params(), band = bandOf(p.get('price')), area = p.get('area') || '';
+        const priced = live.filter(i => i.price > 0);
+        const max = Math.max(1e-9, ...priced.map(power));
+        const shown = priced.filter(i => inBand(i, band) && (!area || areaKey(i) === area)).sort((a, b) => power(b) - power(a));
+        const row = it => {
+            const r = ranks.get(it.id);
+            const pw = Math.max(1, Math.round((99 * power(it)) / max));
+            const lit = Math.max(1, Math.ceil(pw / 10));
+            const level = lit >= 7 ? 'is-hi' : lit >= 4 ? 'is-mid' : 'is-lo';
+            return `<button class="row prow" type="button" data-action="open" data-id="${esc(it.id)}">
+                    <span class="power"><span class="power-label">POWER ${pw}</span>
+                        <span class="power-bar ${level}" aria-hidden="true">${Array.from({ length: 10 }, (_, k) => `<span${k < lit ? ' class="on"' : ''}></span>`).join('')}</span></span>
+                    <span class="prow-main">
+                        <span class="row-media">${photo(it)}</span>
+                        <span class="row-body">
+                            <span class="prow-price"><span class="row-price">${money(it.price)}</span><span class="for">for my <strong>#${r.rank}</strong></span>${badge(r.tier)}</span>
+                            <span class="row-title clamp2">${esc(it.title)}</span>
+                            ${it.why ? `<span class="row-why clamp2">${esc(it.why)}</span>` : ''}
+                        </span>
+                    </span>
+                </button>`;
+        };
+        return `${topbar({
+                title: 'POWER-UPS',
+                cls: 'is-gold',
+                sub: "Best bang for the buck. Gifts I really want that don't cost much float to the top.",
+                extra: `<button class="how-btn" type="button" data-action="how" aria-expanded="${ui.how}">${ui.how ? 'Hide how it works' : 'How is this scored?'}</button>
+                    ${ui.how ? `<div class="how-box">Every gift earns power from how high it is on my most-wanted list (higher ranks earn a lot more), divided by its price. So a cheap gift near the top beats a pricey gift that's only a little higher.</div>` : ''}
+                    <div class="filters">${priceChips(band.id)}${areaSelect(area)}</div>`
+            })}
+            <div class="rows" style="padding-top:18px">${shown.map(row).join('')}</div>
+            ${shown.length ? '' : emptyBox('Nothing at that price. Try another one.')}
+            ${listFoot(`Showing ${giftsWord(shown.length)}. Bought gifts are hidden automatically.`)}`;
+    };
+
+    // Quiz
+    const LAND_FLAVOR = {
+        garden: 'The orchard lands', 'home-improvement': 'The old keep', dnd: 'The dungeon', 'japan-trip': 'Over the sea',
+        gaming: 'The arcade', tinkering: "The wizard's lab", laptop: 'The study', 'smart-home': 'The clockwork tower',
+        'car-stuff': 'The stables', '3d-printing': 'The forge', 'arcade-cabinet-build': 'The workshop',
+        'work-life-improvements': 'The guild hall', 'soda-making': 'The alchemy lab', 'game-dev': 'The scribe tower',
+        security: 'The castle walls', woodworking: 'The lumber camp', [NO_AREA]: 'The market'
+    };
+    const KINDS = [
+        { id: 'useful', label: 'Something useful', flavor: 'A trusty tool' },
+        { id: 'fun', label: 'Something fun', flavor: 'A shiny trinket' },
+        { id: 'either', label: 'Either is fine', flavor: 'Any loot will do' }
+    ];
+    const STORY = [
+        'A new quest appears on the board. Reward: one very happy Josh.',
+        'You open your coin pouch and count your gold...',
+        'An old map unrolls across the tavern table...',
+        'The shopkeeper leans over the counter and whispers...',
+        'The chest creaks open. Treasure!'
+    ];
+    const QUIZ_BANDS = BANDS.filter(b => b.id);
+
+    const quizResults = q => {
+        const band = bandOf(q.budget);
+        const inBudget = live.filter(i => inBand(i, band));
+        const byLand = i => q.land === 'any' || areaKey(i) === q.land;
+        // Gifts without a useful/fun tag count as both
+        const byKind = i => q.kind === 'either' || !i.kind || i.kind === q.kind;
+        let found = inBudget.filter(i => byLand(i) && byKind(i)), note = '';
+        if (!found.length) {
+            found = inBudget.filter(byLand);
+            if (found.length) note = "Nothing matched all 3 answers, so I'm showing both useful and fun gifts.";
+        }
+        if (!found.length) {
+            found = inBudget.filter(byKind);
+            if (found.length) note = 'Nothing in that hobby at that price, so I searched all my hobbies.';
+        }
+        if (!found.length) {
+            found = inBudget;
+            if (found.length) note = 'I searched every hobby at that price.';
+        }
+        return { found, note };
+    };
+
+    pages.quiz = () => {
+        const q = ui.quiz, step = q.step;
+        const done = step === 4 ? 3 : Math.max(step - 1, 0);
+        const head = topbar({
+            title: 'QUICK QUEST',
+            cls: 'is-green',
+            sub: 'Help me choose with a quiz',
+            extra: `<div class="pips" aria-label="${step === 4 ? 'Quiz finished' : `Question ${Math.max(step, 1)} of 3`}">${[0, 1, 2].map(k => `<span${k < done ? ' class="on"' : ''}></span>`).join('')}</div>`
+        });
+        const story = `<div class="terminal"><p>&gt; ${STORY[step]}<span class="cursor" aria-hidden="true"></span></p></div>`;
+        const answer = (a, wide = false) => `<button class="answer${wide ? ' is-wide' : ''}" type="button" data-action="quiz-answer" data-v="${esc(a.id)}">
+                <span class="answer-label">${esc(a.label)}</span><span class="answer-flavor">${esc(a.flavor)}</span></button>`;
+        const back = '<button class="back" type="button" data-action="quiz-back">◀ BACK</button>';
+        let body = '';
+        if (step === 0) {
+            body = `<div class="quiz-intro" style="display:flex;flex-direction:column;gap:16px">
+                    <h2>Not sure what to get me?</h2>
+                    <p>Answer 3 quick questions and I'll suggest 3 gifts from my list. Just tap your answers. No typing.</p>
+                    <ol><li>How much you want to spend</li><li>Which of my hobbies to shop for</li><li>Useful or just for fun</li></ol>
+                    <button class="btn btn-green" type="button" data-action="quiz-start" style="min-height:60px;font-size:14px">▶ START THE QUIZ</button>
+                </div>`;
+        } else if (step >= 1 && step <= 3) {
+            let question, list, two = false;
+            if (step === 1) {
+                question = 'How much do you want to spend?';
+                list = QUIZ_BANDS.map(b => answer({ id: b.id, label: b.words, flavor: b.flavor }));
+            } else if (step === 2) {
+                question = 'Which of my hobbies do you want to shop for?';
+                two = true;
+                // Only hobbies that have something in the chosen budget, so the quiz never dead-ends
+                const band = bandOf(q.budget);
+                list = areaCounts(live.filter(i => inBand(i, band)))
+                    .map(([id]) => answer({ id, label: areaName(id), flavor: LAND_FLAVOR[id] || 'Uncharted lands' }))
+                    .concat(answer({ id: 'any', label: 'Anywhere, surprise me', flavor: 'Roll the dice' }, true));
+            } else {
+                question = 'What kind of gift?';
+                list = KINDS.map(k => answer(k));
+            }
+            body = `<div style="display:flex;flex-direction:column;gap:14px">
+                    <div style="display:flex;flex-direction:column;gap:4px"><span class="q-num">QUESTION ${step} OF 3</span><h2>${question}</h2></div>
+                    <div class="answers${two ? ' is-two' : ''}">${list.join('')}</div>
+                    ${back}
+                </div>`;
+        } else {
+            const { found, note } = quizResults(q);
+            const start = found.length ? (q.page * 3) % found.length : 0;
+            const picks = found.slice(start, start + 3);
+            const title = !found.length ? 'The chest is empty...' : picks.length === 1 ? 'Here is a gift that fits:' : `Here are ${picks.length} gifts that fit:`;
+            body = `<div style="display:flex;flex-direction:column;gap:14px">
+                    <h2>${title}</h2>
+                    ${note ? `<p class="widened">${note}</p>` : ''}
+                    ${found.length ? `<div class="rows">${picks.map(giftRow).join('')}</div>`
+                        : '<p class="muted" style="font-size:16px">No treasure at that price right now. Try a different amount, or browse the whole list.</p>'}
+                    <div class="btn-stack" style="margin-top:4px">
+                        ${found.length > 3 ? '<button class="btn btn-green" type="button" data-action="quiz-more">SHOW 3 MORE</button>' : ''}
+                        <button class="btn btn-dark" type="button" data-action="quiz-restart">NEW QUEST</button>
+                        <a class="link-strong" style="align-self:center" href="${link('top/', { price: q.budget, area: q.land === 'any' ? '' : q.land })}">See every gift that fits</a>
+                    </div>
+                </div>`;
+        }
+        return `${head}<div class="quiz">${story}${body}</div>`;
+    };
+
+    // Already bought
+    const dateLabel = iso => {
+        const d = new Date(iso);
+        if (!iso || Number.isNaN(d.getTime())) return 'Bought a while ago';
+        const opts = { month: 'short', day: 'numeric' };
+        if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+        return `Bought ${d.toLocaleDateString(undefined, opts)}`;
+    };
+
+    pages.bought = () => {
+        const head = topbar({ title: 'LOOT CLAIMED', cls: 'is-gold', sub: "Gifts people have already bought for me, so you can see what's taken." });
+        if (session.get('wl-spoilers') !== '1') {
+            return `${head}<div class="gate">
+                    <svg viewBox="0 0 9 8" shape-rendering="crispEdges" role="img" aria-label="Warning"><path fill="#FF7F7F" d="M4 0h1v1h-1zM3 1h3v2h-3zM2 3h5v2h-5zM1 5h7v2h-7zM0 7h9v1h-9z"/><path fill="#0F0D1A" d="M4 2h1v3h-1zM4 6h1v1h-1z"/></svg>
+                    <div class="gate-title">SPOILER ZONE</div>
+                    <p><strong>Josh, look away!</strong> This page shows the gifts people already bought for me.</p>
+                    <button class="btn btn-gold" type="button" data-action="spoilers">I'M NOT JOSH, SHOW ME</button>
+                    <a class="link-strong" href="${link('')}">Take me back</a>
+                </div>`;
+        }
+        const bought = items.filter(i => i.purchased).sort((a, b) => String(b.purchasedAt || '').localeCompare(String(a.purchasedAt || '')));
+        return `${head}
+            <div class="stats">
+                <div class="stat"><div class="stat-num" style="color:var(--gold)">${bought.length}</div><div class="stat-label">${bought.length === 1 ? 'gift' : 'gifts'} claimed</div></div>
+                <div class="stat"><div class="stat-num" style="color:var(--green)">${live.length}</div><div class="stat-label">still up for grabs</div></div>
+            </div>
+            ${bought.length ? `<h2 class="section-kicker">NEWEST FIRST</h2>
+                <div class="rows">${bought.map(it => `<div class="row">
+                    <span class="row-media claimed">${photo(it)}<span class="claimed-stamp">CLAIMED</span></span>
+                    <span class="row-body">
+                        ${it.boughtRank ? `<span class="row-meta"><span class="tname">Was</span><span class="rank">#${it.boughtRank}</span>${LETTERS.includes(it.boughtTier) ? badge(it.boughtTier) : ''}</span>` : ''}
+                        <span class="row-title clamp2">${esc(it.title)}</span>
+                        <span class="tname" style="font-size:14px">${money(it.price)}${it.project ? ` · ${esc(areaName(it.project))}` : ''}</span>
+                        <span class="when">${dateLabel(it.purchasedAt)}</span>
+                    </span>
+                </div>`).join('')}</div>`
+                : '<div class="empty"><div class="empty-title" style="color:var(--gold)">NOTHING YET</div><p>Nobody has marked a gift as bought yet. Be the first!</p></div>'}
+            <div class="list-foot"><button class="text-btn is-underlined" type="button" data-action="spoilers-hide">Hide spoilers again</button></div>`;
+    };
+
+    // Rendering
+    const renderPage = () => {
+        const page = pages[PAGE] || pages.home;
+        const focusId = document.activeElement?.id;
+        app.className = `app ${layouts[PAGE] || page.layout || ''}`;
+        app.innerHTML = page();
+        if (focusId) $(focusId)?.focus({ preventScroll: true });
+    };
+
+    // Gift sheet
     const sheet = $('sheet');
+    let sheetId = null, sheetMode = 'view', justBought = null;
 
     const renderSheet = () => {
         const it = items.find(i => i.id === sheetId);
         if (!it) return sheet.close();
-        const link = safeUrl(it.url), vendor = it.vendor || hostOf(link);
-        const proj = projectOf(it);
-        const view = link ? `<a class="btn ${it.purchased ? 'btn-outline' : 'btn-primary'}" href="${esc(link)}" target="_blank" rel="noopener noreferrer">View at ${esc(vendor || 'the store')}</a>` : '';
-        const back = '<button class="btn btn-quiet" data-action="close-sheet">Back to all gifts</button>';
-        const actions = it.purchased
-            ? justBought === it.id
-                ? `<p class="sheet-note"><strong>Thank you! It's marked as bought,</strong> so nobody else will get it.</p>${view}
-                   <button class="text-btn" data-action="undo-mine">Oops, I didn't buy it</button>${back}`
-                : `<p class="sheet-note"><strong>Someone is already getting this one.</strong> Pick another gift so it isn't bought twice.</p>${view}${back}`
-            : sheetMode === 'confirm'
-                ? `<p class="sheet-note"><strong>Mark this as bought?</strong> Everyone else will see it's taken, so nobody buys it twice.</p>
-                   <div class="btn-row"><button class="btn btn-primary" data-action="confirm-buy">Yes, mark as bought</button><button class="btn btn-quiet" data-action="cancel-buy">Cancel</button></div>`
-                : `${view}<button class="btn btn-outline" data-action="buy">Mark as bought</button>${back}`;
-
-        sheet.innerHTML = `<div class="sheet-media">${media(it, it.title)}
-                <span class="sheet-tier"><span class="tier-letter tier-${it.rank}">${it.rank}</span>${TIERS[it.rank][1]}</span>
-                ${it.purchased ? `<span class="stamp${justBought === it.id ? ' is-new' : ''}">Bought</span>` : ''}
-                <button class="sheet-close" data-action="close-sheet" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-            </div>
+        const r = ranks.get(it.id);
+        const url = safeUrl(it.url), vendor = it.vendor || hostOf(url);
+        const area = it.project ? areaName(it.project) : '';
+        const view = url ? `<a class="btn btn-cyan" href="${esc(url)}" target="_blank" rel="noopener noreferrer">VIEW AT ${esc((vendor || 'the store').toUpperCase())} ↗</a>` : '';
+        const back = '<button class="back" type="button" data-action="close-sheet" style="align-self:center;margin:0">◀ BACK TO GIFTS</button>';
+        let actions;
+        if (it.purchased && justBought === it.id) {
+            actions = `<div class="secured"><div class="secured-title">GIFT SECURED!</div>
+                    <p>Thank you! It's hidden from the list now, so nobody doubles up.</p>
+                    <button class="text-btn is-underlined" type="button" data-action="undo-mine">Oops, I didn't buy it</button></div>${back}`;
+        } else if (it.purchased) {
+            actions = `<p class="taken"><strong>Someone is already getting this one.</strong> Pick another gift so it isn't bought twice.</p>${back}`;
+        } else if (sheetMode === 'confirm') {
+            actions = `<div class="confirm-box">
+                    <p><strong>Did you buy this gift?</strong> I'll hide it for everyone else so nobody buys it twice.</p>
+                    <button class="btn btn-green" type="button" data-action="confirm-buy">YES, I BOUGHT IT</button>
+                    <button class="text-btn" type="button" data-action="cancel-buy">No, go back</button>
+                </div>`;
+        } else {
+            actions = `<div class="btn-stack">${view}<button class="btn btn-outline-green" type="button" data-action="buy">I BOUGHT THIS</button></div>${back}`;
+        }
+        sheet.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
             <div class="sheet-body">
+                <div class="sheet-photo">${photo(it)}</div>
+                <div class="sheet-meta">
+                    ${r ? `<span class="rank">#${r.rank}</span>${badge(r.tier)}<span class="tier-word c-${r.tier}">${TIER_NAMES[r.tier]}</span>` : ''}
+                    ${area ? `<span class="area">${esc(area)}</span>` : ''}
+                </div>
                 <h2 class="sheet-title" id="sheet-title">${esc(it.title)}</h2>
-                <p class="sheet-price">${money(it.price)}</p>
-                ${vendor || proj ? `<p class="sheet-meta">${vendor ? `From ${esc(vendor)}` : ''}${vendor && proj ? ', for' : proj ? 'For' : ''}${proj ? ` my ${esc(proj.name)} project` : ''}</p>` : ''}
-                ${it.why ? `<p class="sheet-why">${esc(it.why)}</p>` : ''}
-                ${it.notes ? `<p class="sheet-notes"><strong>Good to know:</strong> ${esc(it.notes)}</p>` : ''}
-                <div class="sheet-actions">${actions}</div>
+                <p class="sheet-price"><strong>${money(it.price)}</strong>${vendor ? `<span>at ${esc(vendor)}</span>` : ''}</p>
+                ${it.why ? `<div class="sheet-section"><h3 style="color:var(--green)">WHY I WANT IT</h3><p>${esc(it.why)}</p></div>` : ''}
+                ${it.notes ? `<div class="sheet-section is-note"><h3 style="color:var(--gold)">GOOD TO KNOW</h3><p>${esc(it.notes)}</p></div>` : ''}
+                ${actions}
             </div>`;
     };
 
-    const openSheet = (id, push = true) => {
-        if (!items.some(i => i.id === id)) return;
+    const openGift = (id, push = true) => {
+        const it = items.find(i => i.id === id);
+        if (!it || !isLive(it)) return false;
         sheetId = id;
         sheetMode = 'view';
         justBought = null;
         renderSheet();
         if (!sheet.open) sheet.showModal();
-        if (push) writeUrl(true, id);
+        sheet.querySelector('.sheet-body').scrollTop = 0;
+        if (push) setParams({ gift: id }, true, { sheet: true });
+        return true;
     };
 
     const confirmBuy = async btn => {
         const id = sheetId;
         btn.disabled = true;
-        btn.textContent = 'Saving…';
+        btn.textContent = 'SAVING…';
         try {
             let outcome = 'bought';
             await mutate(rec => {
                 const it = rec.items.find(i => i.id === id);
                 if (!it || it.purchased) { outcome = it ? 'taken' : 'gone'; return false; }
+                // Remember where it sat, for the "Already bought" page
+                const visible = liveOf(rec.items), at = visible.indexOf(it);
+                if (at >= 0) { it.boughtRank = at + 1; it.boughtTier = tierFor(at + 1, visible.length); }
                 it.purchased = true;
+                it.purchasedAt = new Date().toISOString();
             });
             sheetMode = 'view';
-            render();
-            if (outcome === 'bought') {
-                justBought = id;
-                sfx(SFX.purchase);
-                if (!sheet.open) toast('Marked as bought. Thank you!'); // the open sheet already says so
-            } else {
-                toast(outcome === 'taken' ? 'Someone already bought this one.' : 'That gift was taken off the list.');
-            }
+            renderPage();
+            if (outcome === 'bought') { justBought = id; sfx('buy'); }
+            else toast(outcome === 'taken' ? 'Someone already bought this one.' : 'That gift was taken off the list.');
             if (sheet.open) renderSheet();
         } catch {
             btn.disabled = false;
-            btn.textContent = 'Yes, mark as bought';
+            btn.textContent = 'YES, I BOUGHT IT';
             toast(SAVE_FAIL);
         }
     };
@@ -398,7 +734,7 @@
                 it.purchased = false;
             });
             justBought = null;
-            render();
+            renderPage();
             toast("Okay, it's back on the list.");
             if (sheet.open) renderSheet();
         } catch {
@@ -407,379 +743,106 @@
         }
     };
 
-    // Admin
-    let adminQuery = '', adminFilter = 'all', editing = null, editingProj = null;
-
-    // Load every gift photo once so the dashboard can flag the broken ones
-    const checkImages = () => {
-        const pending = [...new Set(items.map(i => safeUrl(i.image)).filter(u => u && !imgState.has(u)))];
-        let left = pending.length;
-        pending.forEach(u => {
-            imgState.set(u, 'pending');
-            const img = new Image();
-            img.onload = img.onerror = e => {
-                imgState.set(u, e.type === 'load' ? 'ok' : 'bad');
-                if (--left === 0 && route === 'admin' && adminTab === 'items') editing ? renderAdminStatus() : renderAdminList();
-            };
-            img.src = u;
-        });
-    };
-
-    const issues = it => {
-        const out = [];
-        const img = safeUrl(it.image);
-        if (!img) out.push('No image');
-        else if (imgState.get(img) === 'bad') out.push('Image broken');
-        if (!safeUrl(it.url)) out.push('No link');
-        if (!it.price) out.push('No price');
-        return out;
-    };
-
-    const byTierThenPrice = (a, b) => (RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank)) || (a.price - b.price);
-    const adminMatches = it => !adminQuery || `${it.title} ${it.vendor} ${projectOf(it)?.name || ''}`.toLowerCase().includes(adminQuery.toLowerCase());
-    const ADMIN_FILTERS = { all: ['All', () => true], fix: ['Needs a fix', it => issues(it).length > 0], bought: ['Bought', it => it.purchased] };
-    const pill = (text, kind = '') => `<span class="pill${kind ? ` pill-${kind}` : ''}">${text}</span>`;
-
-    const loginView = () => `<form class="panel panel-narrow" data-form="login">
-            <h2 class="panel-title">Admin</h2>
-            <div class="form-grid">
-                <div class="field"><label for="admin-pass">Password</label><input id="admin-pass" type="password" class="input" autocomplete="current-password"></div>
-                <p id="admin-error" class="form-error" hidden>That password isn't right.</p>
-                <button type="submit" class="btn btn-primary">Log in</button>
-                <button type="button" class="text-btn" data-action="go" data-route="list">Back to the list</button>
-            </div>
-        </form>`;
-
-    const tierPicker = rank => `<fieldset class="tier-pick wide"><legend>Tier</legend><div class="tier-pick-options">
-        ${RANKS.map(r => `<label class="tier-opt"><input type="radio" name="rank" value="${r}"${r === rank ? ' checked' : ''}>
-            <span class="tier-opt-box tier-${r}"><span class="tier-letter">${r}</span><span class="tier-word">${TIERS[r][0]}</span></span></label>`).join('')}
-        </div></fieldset>`;
-
-    const giftForm = (it = null) => {
-        const v = it || { title: '', price: '', vendor: '', project: '', rank: 'A', url: '', image: '', why: '', notes: '', purchased: false };
-        const opts = projects.map(p => `<option value="${esc(p.id)}"${p.id === v.project ? ' selected' : ''}>${esc(p.icon)} ${esc(p.name)}</option>`).join('');
-        return `<form class="edit-form" data-form="save-gift" data-id="${it ? esc(it.id) : ''}">
-            <div class="form-grid two">
-                <div class="field wide"><label for="g-title">Name</label><input id="g-title" name="title" class="input" value="${esc(v.title)}"></div>
-                <div class="field"><label for="g-price">Price</label><input id="g-price" name="price" type="number" min="0" step="any" inputmode="decimal" class="input" value="${v.price === '' ? '' : v.price}"></div>
-                <div class="field"><label for="g-vendor">Store</label><input id="g-vendor" name="vendor" class="input" value="${esc(v.vendor)}" placeholder="Amazon"></div>
-                ${tierPicker(v.rank)}
-                <div class="field wide"><label for="g-project">Project</label><select id="g-project" name="project" class="input"><option value="">No project</option>${opts}</select></div>
-                <div class="field wide"><label for="g-why">Why I want it</label><textarea id="g-why" name="why" class="input">${esc(v.why)}</textarea></div>
-                <div class="field wide"><label for="g-notes">Good to know (size, exact model, what it needs)</label><input id="g-notes" name="notes" class="input" value="${esc(v.notes)}"></div>
-                <div class="field wide"><label for="g-url">Link to the gift</label><input id="g-url" name="url" class="input" inputmode="url" value="${esc(v.url)}" placeholder="https://"></div>
-                <div class="field wide"><label for="g-image">Image link</label>
-                    <div class="img-field"><span class="img-preview">${media(v)}</span><input id="g-image" name="image" class="input" inputmode="url" value="${esc(v.image)}" placeholder="https://"></div></div>
-                <label class="field-check wide"><input type="checkbox" name="purchased"${v.purchased ? ' checked' : ''}> Bought</label>
-                <div class="form-actions wide">
-                    <button type="submit" class="btn btn-primary">${it ? 'Save changes' : 'Add gift'}</button>
-                    <button type="button" class="btn btn-quiet" data-action="cancel-edit">Cancel</button>
-                    ${it ? `<button type="button" class="text-btn text-danger" data-action="del-item" data-id="${esc(it.id)}">Delete gift</button>` : ''}
-                </div>
-            </div></form>`;
-    };
-
-    const giftRow = it => {
-        const proj = projectOf(it), flags = issues(it);
-        const sub = [it.vendor || hostOf(safeUrl(it.url)), proj?.name].filter(Boolean).map(esc).join(', ');
-        const open = editing === it.id;
-        return `<div class="arow${open ? ' is-open' : ''}">
-            <button class="arow-main" data-action="edit" data-id="${esc(it.id)}" aria-expanded="${open}">
-                <span class="arow-thumb">${media(it)}</span>
-                <span class="arow-text">
-                    <span class="arow-title">${esc(it.title)}</span>
-                    ${sub ? `<span class="arow-sub">${sub}</span>` : ''}
-                    ${flags.length || it.purchased ? `<span class="arow-flags">${it.purchased ? pill('Bought') : ''}${flags.map(f => pill(f, 'warn')).join('')}</span>` : ''}
-                </span>
-                <span class="arow-end"><span class="arow-tier tier-${it.rank}">${it.rank}</span><span class="arow-price">${money(it.price)}</span></span>
-            </button>
-            ${it.purchased && !open ? `<div class="arow-extra"><button class="text-btn" data-action="undo-buy" data-id="${esc(it.id)}">Undo purchase</button></div>` : ''}
-            ${open ? giftForm(it) : ''}
-        </div>`;
-    };
-
-    const adminStatus = () => Object.entries(ADMIN_FILTERS).map(([key, [label, test]]) =>
-        `<button class="chip" data-action="admin-filter" data-filter="${key}" aria-pressed="${adminFilter === key}">${label} <span class="chip-count">${items.filter(test).length}</span></button>`).join('');
-
-    const adminRows = () => {
-        const list = items.filter(it => adminMatches(it) && ADMIN_FILTERS[adminFilter][1](it)).sort(byTierThenPrice);
-        const empty = adminFilter === 'fix' && !adminQuery ? 'Nothing needs fixing.' : 'No gifts match.';
-        return `${editing === 'new' ? `<div class="arow is-open is-new"><h3 class="arow-heading">New gift</h3>${giftForm()}</div>` : ''}
-            ${list.length ? list.map(giftRow).join('') : `<p class="admin-empty">${empty}</p>`}`;
-    };
-
-    const renderAdminStatus = () => { const el = $('admin-status'); if (el) el.innerHTML = adminStatus(); };
-    const renderAdminList = () => {
-        const el = $('admin-list');
-        if (!el) return;
-        renderAdminStatus();
-        el.innerHTML = adminRows();
-    };
-
-    const projectForm = (p = null) => {
-        const v = p || { name: '', description: '', icon: '📦', color: DEFAULT_COLOR };
-        return `<form class="edit-form" data-form="save-proj" data-id="${p ? esc(p.id) : ''}">
-            <div class="form-grid two">
-                <div class="field wide"><label for="p-name">Name</label><input id="p-name" name="name" class="input" value="${esc(v.name)}"></div>
-                <div class="field wide"><label for="p-desc">Description</label><textarea id="p-desc" name="description" class="input">${esc(v.description)}</textarea></div>
-                <div class="field"><label for="p-icon">Icon</label><input id="p-icon" name="icon" class="input" value="${esc(v.icon)}"></div>
-                <div class="field"><label for="p-color">Color</label><input id="p-color" name="color" type="color" class="input input-color" value="${esc(v.color)}"></div>
-                <div class="form-actions wide">
-                    <button type="submit" class="btn btn-primary">${p ? 'Save changes' : 'Add project'}</button>
-                    <button type="button" class="btn btn-quiet" data-action="cancel-edit">Cancel</button>
-                    ${p ? `<button type="button" class="text-btn text-danger" data-action="del-proj" data-id="${esc(p.id)}">Delete project</button>` : ''}
-                </div>
-            </div></form>`;
-    };
-
-    const projectRow = p => {
-        const open = editingProj === p.id;
-        const count = items.filter(i => i.project === p.id).length;
-        return `<div class="arow${open ? ' is-open' : ''}">
-            <button class="arow-main" data-action="edit-proj" data-id="${esc(p.id)}" aria-expanded="${open}">
-                <span class="arow-thumb arow-icon" style="background:${p.color}33">${esc(p.icon)}</span>
-                <span class="arow-text"><span class="arow-title">${esc(p.name)}</span>
-                    ${p.description ? `<span class="arow-sub">${esc(p.description)}</span>` : ''}</span>
-                <span class="arow-end"><span class="arow-price">${count} gift${count === 1 ? '' : 's'}</span></span>
-            </button>
-            ${open ? projectForm(p) : ''}
-        </div>`;
-    };
-
-    const adminGifts = () => `<div class="admin-toolbar">
-            <label class="search"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
-                <input id="admin-search" type="search" placeholder="Search gifts" aria-label="Search gifts" autocomplete="off" value="${esc(adminQuery)}"></label>
-            <button class="btn btn-primary" data-action="new-gift">Add gift</button>
-        </div>
-        <div class="chips admin-status" id="admin-status" role="group" aria-label="Show">${adminStatus()}</div>
-        <div class="admin-list" id="admin-list">${adminRows()}</div>`;
-
-    const adminProjects = () => `<div class="admin-toolbar admin-toolbar-end"><button class="btn btn-primary" data-action="new-proj">Add project</button></div>
-        <div class="admin-list">
-            ${editingProj === 'new' ? `<div class="arow is-open is-new"><h3 class="arow-heading">New project</h3>${projectForm()}</div>` : ''}
-            ${projects.map(projectRow).join('')}
-        </div>`;
-
-    const adminSettings = () => `<form class="panel panel-narrow" data-form="change-pass"><h2 class="panel-title">Change password</h2>
-            <div class="form-grid">
-                <div class="field"><label for="new-pass">New password</label><input id="new-pass" type="password" class="input" autocomplete="new-password"></div>
-                <button type="submit" class="btn btn-primary">Change password</button>
-            </div></form>`;
-
-    const ADMIN_TABS = {
-        items: [() => `Gifts <span class="chip-count">${items.length}</span>`, adminGifts],
-        projects: [() => `Projects <span class="chip-count">${projects.length}</span>`, adminProjects],
-        settings: [() => 'Password', adminSettings]
-    };
-
-    const adminView = () => `<div class="admin-bar">
-            <p class="admin-brand"><span class="admin-wordmark">Josh<span class="apos">’</span>s Wishlist</span> Admin</p>
-            <div class="admin-bar-actions"><button class="admin-link" data-action="go" data-route="list">View list</button>
-            <button class="admin-link" data-action="logout">Log out</button></div>
-        </div>
-        <div class="chips admin-tabs" role="group" aria-label="Section">${Object.entries(ADMIN_TABS).map(([key, [label]]) =>
-            `<button class="chip" data-action="tab" data-tab="${key}" aria-pressed="${adminTab === key}">${label()}</button>`).join('')}</div>
-        ${(ADMIN_TABS[adminTab] || ADMIN_TABS.items)[1]()}`;
-
-    const render = () => {
-        if (route === 'admin' && !admin) route = 'admin-login';
-        if (project && !projects.some(p => p.id === project)) project = '';
-        const onList = route === 'list';
-        document.body.classList.toggle('is-admin', route === 'admin');
-        $('list-view').hidden = !onList;
-        $('admin-view').hidden = onList;
-        if (onList) {
-            $('admin-view').innerHTML = '';
-            renderChips();
-            renderTiers();
-        } else if (route === 'admin') {
-            $('admin-view').innerHTML = adminView();
-            checkImages();
-        } else {
-            $('admin-view').innerHTML = loginView();
-        }
-    };
-
-    // Open an editor in place and put the cursor in its first field
-    const focusEditor = () => requestAnimationFrame(() => {
-        const form = $('admin-view').querySelector('.edit-form');
-        if (!form) return;
-        form.closest('.arow').scrollIntoView({ block: 'nearest' });
-        form.querySelector('input')?.focus({ preventScroll: true });
-    });
-
-    // Admin actions
-    const saveAndRender = async (fn, done) => {
-        try { await mutate(fn); toast(done); render(); } catch { toast(SAVE_FAIL); }
-    };
-
-    const forms = {
-        login: async () => {
-            const entered = $('admin-pass').value.trim();
-            let ok = false;
-            try { ok = Boolean(entered) && await checkPass(entered); } catch {
-                return toast(window.isSecureContext ? "Can't check the password right now. Try again once you're online." : 'Admin login needs an https:// connection.');
-            }
-            if (!ok) return void ($('admin-error').hidden = false);
-            sfx(SFX.secret);
-            admin = true;
-            store.set('wishlist-admin', true);
-            go('admin');
-        },
-        'save-gift': async form => {
-            const fd = new FormData(form), id = form.dataset.id;
-            const text = k => String(fd.get(k) ?? '').trim();
-            const title = text('title');
-            if (!title) return toast('Give the gift a name first.');
-            const fields = {
-                title, price: toPrice(fd.get('price')), vendor: text('vendor'), project: text('project'), rank: text('rank') || 'A',
-                url: text('url'), image: text('image'), why: text('why'), notes: text('notes'), purchased: fd.get('purchased') === 'on'
-            };
-            const btn = form.querySelector('[type="submit"]');
-            btn.disabled = true;
-            try {
-                let gone = false;
-                await mutate(rec => {
-                    if (!id) { rec.items.push({ id: uniqueId(slug(title), new Set(rec.items.map(i => i.id))), ...fields }); return; }
-                    const it = rec.items.find(i => i.id === id);
-                    if (!it) { gone = true; return false; }
-                    Object.assign(it, fields);
-                });
-                editing = null;
-                toast(gone ? 'That gift was deleted somewhere else.' : id ? 'Changes saved' : 'Gift added');
-                render();
-            } catch {
-                btn.disabled = false;
-                toast(SAVE_FAIL);
-            }
-        },
-        'save-proj': async form => {
-            const fd = new FormData(form), id = form.dataset.id;
-            const text = k => String(fd.get(k) ?? '').trim();
-            const name = text('name');
-            if (!name) return toast('Give the project a name first.');
-            const fields = { name, description: text('description'), icon: text('icon') || '📦', color: text('color') };
-            const btn = form.querySelector('[type="submit"]');
-            btn.disabled = true;
-            try {
-                await mutate(rec => {
-                    if (!id) { rec.projects.push({ id: uniqueId(slug(name), new Set(rec.projects.map(p => p.id))), ...fields }); return; }
-                    const p = rec.projects.find(x => x.id === id);
-                    if (!p) return false;
-                    Object.assign(p, fields);
-                });
-                editingProj = null;
-                toast(id ? 'Changes saved' : 'Project added');
-                render();
-            } catch {
-                btn.disabled = false;
-                toast(SAVE_FAIL);
-            }
-        },
-        'change-pass': async () => {
-            const pass = $('new-pass').value.trim();
-            if (pass.length < 6) return toast('Use at least 6 characters.');
-            let auth;
-            try { auth = await makeAuth(pass); } catch { return toast('Admin login needs an https:// connection.'); }
-            await saveAndRender(setAuth(auth), 'Password changed');
-        }
-    };
-
+    // Events
     const actions = {
-        open: el => { sfx(SFX.open); openSheet(el.dataset.id); },
+        open: el => { if (openGift(el.dataset.id)) sfx('open'); },
         'close-sheet': () => sheet.close(),
-        buy: () => { sheetMode = 'confirm'; renderSheet(); sheet.querySelector('[data-action="confirm-buy"]').focus(); },
+        buy: () => { sheetMode = 'confirm'; renderSheet(); sheet.querySelector('[data-action="confirm-buy"]')?.focus(); },
         'cancel-buy': () => { sheetMode = 'view'; renderSheet(); },
         'confirm-buy': el => { if (!el.disabled) confirmBuy(el); },
         'undo-mine': el => { if (!el.disabled && justBought) undoMine(el); },
-        budget: el => { budget = Number(el.dataset.budget) || 0; writeUrl(false); render(); },
-        project: el => { project = el.dataset.project; writeUrl(false); render(); },
-        'clear-filters': () => { budget = 0; project = ''; query = ''; $('search').value = ''; writeUrl(false); render(); },
-        'toggle-bought': () => { showBought = !showBought; writeUrl(false); render(); },
-        'secret-tap': () => {
-            const now = Date.now();
-            if (now - lastTap > 2000) taps = 0;
-            lastTap = now;
-            if (++taps >= 5) { taps = 0; sfx(SFX.secret); go('admin'); }
+        price: el => { setParams({ price: el.dataset.band }); renderPage(); },
+        world: el => { setParams({ world: el.dataset.world, price: null }, true, { world: true }); renderPage(); window.scrollTo(0, 0); },
+        worlds: () => { if (history.state?.world) history.back(); else { setParams({ world: null, price: null }); renderPage(); } },
+        how: () => { ui.how = !ui.how; renderPage(); },
+        'quiz-start': () => { ui.quiz = { step: 1, page: 0 }; sfx('pick'); renderPage(); },
+        'quiz-answer': el => {
+            const q = ui.quiz, v = el.dataset.v;
+            if (q.step === 1) q.budget = v;
+            else if (q.step === 2) q.land = v;
+            else if (q.step === 3) q.kind = v;
+            q.step = Math.min(q.step + 1, 4);
+            q.page = 0;
+            sfx(q.step === 4 ? 'unlock' : 'pick');
+            renderPage();
+            window.scrollTo(0, 0);
         },
-        go: el => go(el.dataset.route),
-        logout: () => { admin = false; store.del('wishlist-admin'); go('list'); },
-        tab: el => { adminTab = el.dataset.tab; editing = editingProj = null; render(); },
-        'admin-filter': el => { adminFilter = el.dataset.filter; editing = null; renderAdminList(); },
-        edit: el => { editing = editing === el.dataset.id ? null : el.dataset.id; renderAdminList(); focusEditor(); },
-        'new-gift': () => { editing = 'new'; renderAdminList(); focusEditor(); },
-        'edit-proj': el => { editingProj = editingProj === el.dataset.id ? null : el.dataset.id; render(); focusEditor(); },
-        'new-proj': () => { editingProj = 'new'; render(); focusEditor(); },
-        'cancel-edit': () => { editing = editingProj = null; render(); },
-        'undo-buy': el => saveAndRender(rec => {
-            const it = rec.items.find(i => i.id === el.dataset.id);
-            if (!it || !it.purchased) return false;
-            it.purchased = false;
-        }, 'Purchase undone'),
-        'del-item': el => {
-            const it = items.find(i => i.id === el.dataset.id);
-            if (!it || !confirm(`Delete "${it.title}"? This can't be undone.`)) return;
-            editing = null;
-            saveAndRender(rec => { rec.items = rec.items.filter(i => i.id !== it.id); }, 'Gift deleted');
-        },
-        'del-proj': el => {
-            const p = projects.find(x => x.id === el.dataset.id);
-            if (!p || !confirm(`Delete the "${p.name}" project? Its gifts stay on the list without a project.`)) return;
-            editingProj = null;
-            saveAndRender(rec => {
-                rec.items.forEach(i => { if (i.project === p.id) i.project = ''; });
-                rec.projects = rec.projects.filter(x => x.id !== p.id);
-            }, 'Project deleted');
-        }
+        'quiz-back': () => { ui.quiz.step = Math.max(ui.quiz.step - 1, 0); renderPage(); },
+        'quiz-more': () => { ui.quiz.page++; renderPage(); },
+        'quiz-restart': () => { ui.quiz = { step: 0, page: 0 }; renderPage(); },
+        spoilers: () => { session.set('wl-spoilers', '1'); renderPage(); },
+        'spoilers-hide': () => { session.set('wl-spoilers', '0'); renderPage(); window.scrollTo(0, 0); }
     };
+    const changes = {
+        area: el => { setParams({ area: el.value }); renderPage(); }
+    };
+    const inputs = {};
+    const forms = {};
 
-    // Events
     const bind = () => {
         document.addEventListener('click', e => {
             const el = e.target.closest('[data-action]');
             if (el && actions[el.dataset.action]) actions[el.dataset.action](el, e);
         });
+        document.addEventListener('change', e => {
+            const el = e.target.closest('[data-change]');
+            if (el && changes[el.dataset.change]) changes[el.dataset.change](el, e);
+        });
+        document.addEventListener('input', e => {
+            const el = e.target.closest('[data-input]');
+            if (el && inputs[el.dataset.input]) inputs[el.dataset.input](el, e);
+        });
         document.addEventListener('submit', e => {
             const form = e.target.closest('[data-form]');
             if (!form || !forms[form.dataset.form]) return;
             e.preventDefault();
-            forms[form.dataset.form](form);
+            forms[form.dataset.form](form, e);
         });
-        $('search').addEventListener('input', e => { query = e.target.value.trim(); renderTiers(); });
-        $('project-select').addEventListener('change', e => { project = e.target.value; writeUrl(false); render(); });
-        $('admin-view').addEventListener('input', e => {
-            if (e.target.id === 'admin-search') { adminQuery = e.target.value.trim(); editing = null; renderAdminList(); }
-            // Live preview while pasting a new image link
-            if (e.target.name === 'image') e.target.closest('.img-field').querySelector('.img-preview').innerHTML = media({ image: e.target.value });
-        });
-        document.addEventListener('keydown', e => {
-            if (e.key === 'Escape' && route === 'admin' && (editing || editingProj)) actions['cancel-edit']();
-        });
+        // A photo that fails to load becomes a pixel "?" box
+        document.addEventListener('error', e => {
+            const t = e.target;
+            if (t instanceof HTMLImageElement && t.hasAttribute('data-fallback')) t.outerHTML = PH;
+        }, true);
         // Tapping the dimmed backdrop closes the sheet
         sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
         sheet.addEventListener('close', () => {
             sheetId = null;
-            if (!new URLSearchParams(location.search).has('item')) return;
-            if (history.state?.sheet) history.back(); else writeUrl(false, null);
+            if (!params().has('gift')) return;
+            if (history.state?.sheet) history.back(); else setParams({ gift: null });
         });
         window.addEventListener('popstate', () => {
-            const item = readUrl();
-            if (sheet.open && !item) sheet.close();
-            render();
-            if (item && route === 'list') openSheet(item, false);
+            const gift = params().get('gift');
+            if (sheet.open && !gift) sheet.close();
+            renderPage();
+            if (gift && !sheet.open) openGift(gift, false);
         });
+    };
+
+    // Shared with admin.js
+    window.WL = {
+        ROOT, PAGE, LETTERS, TIER_NAMES, BANDS, NO_AREA, SAVE_FAIL,
+        get record() { return record; }, get items() { return items; }, get projects() { return projects; },
+        get live() { return live; }, get ranks() { return ranks; }, get offline() { return offline; },
+        $, esc, safeUrl, hostOf, slug, uniqueId, toPrice, money, store, toast, sfx, link, params, setParams,
+        isRanked, isLive, byPos, liveOf, tierFor, tierRanges, tierSizes, normalize, mutate, load,
+        checkPass, makeAuth, setAuth, photo, badge, PH, areaName, areaKey, projectOf, topbar, emptyBox, giftsWord,
+        pages, layouts, actions, changes, inputs, forms, renderPage
     };
 
     // Init
     const init = async () => {
-        const item = readUrl();
         bind();
-        admin = store.get('wishlist-admin', false) === true;
+        app.innerHTML = '<div class="loading" role="status"><div class="loading-bar" aria-hidden="true"><span></span><span></span><span></span><span></span></div>LOADING…</div>';
         await load();
-        render();
-        if (item && route === 'list') openSheet(item, false);
+        renderPage();
+        // A message carried over from the previous page, like "Changes saved"
+        const note = session.get('wl-flash');
+        if (note) { session.set('wl-flash', ''); toast(note); }
+        const gift = params().get('gift');
+        if (gift && !openGift(gift, false)) setParams({ gift: null });
     };
 
-    // Start
-    document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', init) : init();
+    // Scripts sit at the end of <body>, so admin.js has registered its pages by DOMContentLoaded
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else setTimeout(init, 0);
 })();
