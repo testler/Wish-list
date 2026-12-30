@@ -282,7 +282,7 @@ a:hover { color: var(--cyan-hi); }
 /* ---------- Sale prices ---------- */
 
 /* Full width = the usual price. --off is the saving, broken off the end and dropped a little. */
-.sale-bar { --h: 10px; --drop: 5px; position: relative; display: block; width: 100%; height: calc(var(--h) + var(--drop)); }
+.sale-bar { --h: 10px; --drop: 5px; position: relative; flex: none; display: block; width: 100%; height: calc(var(--h) + var(--drop)); }
 .sale-bar.is-mid { --h: 30px; --drop: 8px; }
 .sale-bar.is-big { --h: 40px; --drop: 8px; }
 .sale-pay, .sale-cut { position: absolute; height: var(--h); }
