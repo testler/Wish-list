@@ -347,8 +347,9 @@
     const inBand = (it, band) => costOf(it) >= band.min && costOf(it) < band.max;
     // The sale bar: full width is the usual price, and the pink piece broken off the end is the saving, to scale.
     // size is '' (thin), 'is-mid' or 'is-big'; label is ready-made HTML that sits on the unbroken part.
-    const saleBar = (off, { size = '', color = '', label = '' } = {}) => (off
-        ? `<span class="sale-bar ${size}" style="--off:${off}%${color ? `;--bar:${color}` : ''}"><span class="sale-pay">${label}</span><span class="sale-cut" aria-hidden="true"></span></span>` : '');
+    // saved is the amount written on the pink piece: in full, shortened, or not at all, whichever fits.
+    const saleBar = (off, { size = '', color = '', label = '', saved = 0 } = {}) => (off
+        ? `<span class="sale-bar ${size}" style="--off:${off}%${color ? `;--bar:${color}` : ''}"><span class="sale-pay">${label}</span><span class="sale-cut" aria-hidden="true">${saved ? `<span class="sale-fit"><span>−${money(saved)}</span></span><span class="sale-fit is-full"><span>SAVE ${money(saved)}</span></span>` : ''}</span></span>` : '');
     // Past this discount the unbroken part is too short to hold a price
     const LABEL_MAX_OFF = 60;
     const usualPrice = p => `${p.isList ? 'list price' : 'usually'} ${money(p.ref)}`;
@@ -427,7 +428,7 @@
         return `<a class="path path-sale" href="${link('deals/')}">
                     <span class="path-text"><span class="path-label">${giftsWord(deals.length)} cost${deals.length === 1 ? 's' : ''} less today</span>
                         <span class="path-hint clamp2">${off ? `Biggest drop, ${off}% off: ${esc(best.title)}` : esc(best.title)}</span></span>
-                    ${saleBar(off, { size: 'is-mid', label: off <= LABEL_MAX_OFF ? money(costOf(best)) : '' })}
+                    ${saleBar(off, { size: 'is-mid', label: off <= LABEL_MAX_OFF ? money(costOf(best)) : '', saved: savedOn(best) })}
                 </a>`;
     };
 
@@ -499,7 +500,7 @@
                         ${inBar ? '' : `<span class="row-price">Now ${money(p.price)}</span>`}
                         ${p.ref ? `<span class="deal-save">${usual[0].toUpperCase()}${usual.slice(1)}. <strong>You save ${money(savedOn(it))}.</strong></span>` : ''}
                     </span>
-                    ${saleBar(off, { size: k ? 'is-mid' : 'is-big', label: inBar ? `<span class="sr-only">Now </span>${money(p.price)}` : '' })}
+                    ${saleBar(off, { size: k ? 'is-mid' : 'is-big', label: inBar ? `<span class="sr-only">Now </span>${money(p.price)}` : '', saved: savedOn(it) })}
                 </button>`;
         };
         return `${topbar({
@@ -769,7 +770,8 @@
         const checked = `Price checked ${today ? 'today' : when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}.`;
         if (!p.sale) return `<p class="price-note">${checked}</p>`;
         const usual = p.ref ? usualPrice(p) : '';
-        return `${saleBar(percentOff(it), { size: 'is-mid' })}
+        const off = percentOff(it), label = off <= LABEL_MAX_OFF ? `<span aria-hidden="true">${money(p.price)}</span>` : '';
+        return `${saleBar(off, { size: 'is-mid', label, saved: savedOn(it) })}
                 <p class="price-note">${usual ? `${usual[0].toUpperCase()}${usual.slice(1)}. <strong>You save ${money(savedOn(it))}.</strong> ` : ''}${checked} Sales can end any time.</p>`;
     };
 
