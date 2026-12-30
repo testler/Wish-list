@@ -30,6 +30,8 @@
     --red: #FF7F7F;
     --red-panel: #2A1E2E;
     --violet: #5B45D6;
+    --pink: #FF9DE2; /* only ever means "on sale" */
+    --pink-deep: #6B2A55;
 
     --tier-S: #FF7F7F;
     --tier-A: #FFBF7F;
@@ -152,6 +154,9 @@ a:hover { color: var(--cyan-hi); }
 .path:focus-visible { outline-offset: 6px; }
 .path-icon { flex: none; display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; }
 .path-icon svg { width: 27px; height: 27px; }
+.path-sale { flex-direction: column; align-items: stretch; gap: 12px; padding: 16px 14px; }
+.path-sale .path-text { flex: none; }
+.path-sale .path-label { font-size: 22px; }
 .path-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .path-label { font-size: 19px; font-weight: 700; line-height: 1.2; }
 .path-hint { font-size: 15px; line-height: 1.3; color: var(--muted); }
@@ -191,6 +196,7 @@ a:hover { color: var(--cyan-hi); }
 .view-title { font-family: var(--font-pixel); font-weight: 400; font-size: 22px; line-height: 1.25; text-shadow: 3px 3px 0 var(--violet); }
 .view-title.is-gold { color: var(--gold); text-shadow: 3px 3px 0 var(--gold-deep); }
 .view-title.is-green { color: var(--green); text-shadow: 3px 3px 0 var(--green-deep); }
+.view-title.is-pink { color: var(--pink); text-shadow: 3px 3px 0 var(--pink-deep); }
 .view-title.is-small { font-size: 18px; }
 .view-sub { font-size: 15px; line-height: 1.35; color: var(--muted); }
 .admin-tag { font-family: var(--font-pixel); font-size: 9px; color: var(--red); }
@@ -270,6 +276,56 @@ a:hover { color: var(--cyan-hi); }
 .row-title { font-size: 16px; font-weight: 700; line-height: 1.25; }
 .row-why { font-size: 14px; line-height: 1.35; color: var(--muted); }
 .row-price { font-size: 16px; font-weight: 700; color: var(--gold); }
+.row-usual { font-size: 14px; font-weight: 400; color: var(--muted); }
+.price-note { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted); }
+
+/* ---------- Sale prices ---------- */
+
+/* Full width = the usual price. --off is the saving, broken off the end and dropped a little. */
+.sale-bar { --h: 10px; --drop: 5px; position: relative; display: block; width: 100%; height: calc(var(--h) + var(--drop)); }
+.sale-bar.is-mid { --h: 30px; --drop: 8px; }
+.sale-bar.is-big { --h: 40px; --drop: 8px; }
+.sale-pay, .sale-cut { position: absolute; height: var(--h); }
+.sale-pay {
+    left: 0;
+    top: 0;
+    width: calc(100% - var(--off));
+    display: flex;
+    align-items: center;
+    padding-left: 10px;
+    background: var(--bar, var(--gold));
+    color: var(--bg);
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1;
+    clip-path: polygon(0 0, 100% 0, 100% 25%, calc(100% - 6px) 25%, calc(100% - 6px) 50%, 100% 50%, 100% 75%, calc(100% - 3px) 75%, calc(100% - 3px) 100%, 0 100%);
+}
+.is-big .sale-pay { font-size: 22px; }
+.sale-cut {
+    right: 0;
+    top: var(--drop);
+    width: calc(var(--off) - 3px);
+    min-width: 8px;
+    background: var(--pink);
+    clip-path: polygon(6px 0, 100% 0, 100% 100%, 3px 100%, 3px 75%, 6px 75%, 6px 50%, 0 50%, 0 25%, 6px 25%);
+}
+
+/* On a sale card the bar takes its own line under the photo and text */
+.row.is-sale { flex-wrap: wrap; align-content: space-between; }
+.row-off { margin-left: auto; font-size: 17px; line-height: 1; color: var(--pink); }
+.tier-sale { margin-left: 10px; font-size: 14px; font-weight: 700; color: var(--pink); }
+
+.rows.deals { gap: 18px; padding-top: 20px; }
+.deal .row-body { gap: 6px; }
+.deal-off { font-family: var(--font-pixel); font-size: 20px; line-height: 1.2; color: var(--pink); }
+.deal-off small { font-size: 12px; }
+.deal-rank { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.deal-save { font-size: 15px; line-height: 1.35; color: var(--muted); }
+.deal-save strong, .price-note strong { color: var(--ink); }
+.deal.is-first .row-media { width: 112px; height: 112px; }
+.deal.is-first .deal-off { font-size: 24px; }
+.deal.is-first .deal-off small { font-size: 12px; }
+.deal.is-first .row-title { font-size: 19px; }
 
 /* Photo stand-in when there's no photo or it fails to load */
 .ph {
@@ -340,7 +396,9 @@ a:hover { color: var(--cyan-hi); }
     box-shadow: var(--px);
 }
 .world:hover { background: var(--panel-hi); color: var(--ink); }
-.world-band { align-self: stretch; height: 8px; margin: 0 -12px 6px; }
+.world-band { align-self: stretch; height: 15px; margin: 0 -12px 4px; }
+.world-solid { display: block; height: 10px; }
+.world-sale { font-size: 15px; line-height: 1.3; color: var(--pink); }
 .world-num { font-family: var(--font-pixel); font-size: 9px; }
 .world-name { font-size: 17px; font-weight: 700; line-height: 1.2; }
 .world-count { margin-top: auto; font-size: 14px; color: var(--muted); }
@@ -358,12 +416,12 @@ a:hover { color: var(--cyan-hi); }
 .power-bar.is-hi span.on { background: var(--green); }
 .power-bar.is-mid span.on { background: var(--gold); }
 .power-bar.is-lo span.on { background: var(--red); }
+.power-bar span.boost { background: var(--pink); }
+.power-sale { font-size: 15px; line-height: 1.35; color: var(--pink); }
 .prow-main { display: flex; gap: 12px; }
 .prow-price { display: flex; align-items: baseline; gap: 10px; }
 .prow-price .row-price { font-size: 20px; }
-.prow-price .for { font-size: 14px; color: var(--muted); }
-.prow-price .for strong { color: var(--cyan); }
-.prow-price .badge { margin-left: auto; }
+.prow-rank { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
 .how-btn {
     align-self: flex-start;
     min-height: 44px;
@@ -493,6 +551,7 @@ a:hover { color: var(--cyan-hi); }
 .sheet-title { font-size: 24px; line-height: 1.2; }
 .sheet-price { display: flex; align-items: baseline; gap: 8px; }
 .sheet-price strong { font-size: 26px; color: var(--gold); }
+.sheet-price .sheet-off { margin-left: auto; font-size: 20px; color: var(--pink); }
 .sheet-price span { font-size: 15px; color: var(--muted); }
 .sheet-section { display: flex; flex-direction: column; gap: 6px; }
 .sheet-section h3 { font-family: var(--font-pixel); font-weight: 400; font-size: 10px; }
@@ -849,6 +908,7 @@ body.is-filtering .grip { visibility: hidden; }
 
 @media (min-width: 900px) {
     .is-wide .rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .is-wide .deal.is-first { grid-column: 1 / -1; }
     .is-wide .worlds { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 

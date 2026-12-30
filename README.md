@@ -11,8 +11,9 @@ A fast, dependency-free wishlist web app styled like a retro arcade game. Visito
   - **Order by area of interest** (`/hobbies/`): one tile per hobby or project. Open one to see its gifts in rank order.
   - **Best bang for the buck** (`/value/`): gifts sorted by a "power" score that rewards a high rank and a low price.
   - **Help me choose with a quiz** (`/quiz/`): three tap-only questions written like a text adventure (budget, hobby, useful or fun) that end with three ranked suggestions.
+- **Sale prices.** When a store lowers a price, the gift shows the percent off and a price bar: the full bar is the usual price, and a pink piece breaks off the end to show the saving, to scale. A sale path to `/deals/` appears on the home page, hobbies with a sale are marked, and the power score shows how much of it comes from the sale. A price checker on a home computer looks up each gift about once a day.
 - **Numbered ranks with fair letters.** Each gift has a position. The letters split whatever is left into four equal quarters (S Dream gift, A Really want, B Would like, C Nice to have), so tiers stay balanced as gifts are added and bought.
-- **Filters everywhere.** Price-range buttons on every view, plus an area picker, all kept in the URL, so "everything under $20 in Garden" or a single gift can be shared as a link.
+- **Filters everywhere.** Price-range buttons on the browsing views, plus an area picker, all kept in the URL, so "everything under $20 in Garden" or a single gift can be shared as a link.
 - **Purchase tracking that handles more than one shopper.** Marking a gift as bought takes a confirmation and hides it from every view. A shopper who taps it by mistake can undo it right away. If two people go for the same gift, the second one is told it's taken.
 - **Already bought page** (`/bought/`) behind a "spoiler zone" screen, listing what's been claimed, when, and where it used to rank.
 - **Admin at its own URLs** (`/admin/…`), behind a password, built for a phone:
@@ -63,6 +64,7 @@ localStorage     delegated click / change / input / submit listeners (data-actio
 - **Self-healing data.** The JSON is sometimes edited by hand, so everything passes through `normalize()`: unsafe or duplicate IDs are turned into clean slugs, prices like `"$24.99"` become numbers, rank gaps close up, and gifts that point at a missing area get a placeholder. The first run after this redesign seeds positions from the old letter tiers.
 - **Small on purpose.** JSONBin's free plan caps a document at 100 KB, so flags are stored only when true, the ranking session lives on the admin's device rather than in the shared document, and the whole list (about 170 gifts) sits near 80 KB.
 - **Ranking with fewer taps.** A full pairwise sort of 170 gifts takes about 1,000 comparisons. Five Swiss rounds (about 425 picks) get close. Every gift starts even in a shuffled order, ties are broken by opponents' scores, and the drag-to-reorder screen handles the rest. Placing one new gift is a binary search, about 8 picks.
+- **Store prices stay separate.** The price checker writes to its own JSONBin document and the site only reads it, so it can't race with a purchase or change the list. A price is ignored when it is more than 48 hours old or the gift's link has changed, and the gift falls back to its normal price.
 - **Safe rendering.** Views are template strings, and every value from the data store goes through `esc()` before it reaches the DOM. Links and images must use `http(s)` URLs, so a `javascript:` URL in the data can't run.
 - **Hashed admin password.** The password is stored as a salted PBKDF2-SHA-256 hash (Web Crypto API), never as plain text.
 - **No build step.** The site is plain files, so it can be opened, read and deployed as-is.
@@ -141,6 +143,7 @@ If either check fails, the live site is left unchanged.
 ```
 ├── index.html                  The opening question
 ├── top/ hobbies/ value/ quiz/  The four views
+├── deals/                      Gifts on sale right now
 ├── bought/                     Already bought (behind a spoiler screen)
 ├── admin/                      Inventory, plus gift/, place/, rank/ and order/
 ├── 404.html                    Self-contained "page not found" screen
@@ -153,7 +156,7 @@ If either check fails, the live site is left unchanged.
 ## Roadmap
 
 - "New season" reset for purchased items
-- Automated link and price checking
+- Automated link checking
 - Optional serverless proxy for writes
 
 ## License

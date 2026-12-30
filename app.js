@@ -6,6 +6,9 @@
     // Config
     const BIN_URL = 'https://api.jsonbin.io/v3/b/68bd0199ae596e708fe558a8';
     const KEY = '$2a$10$qCWunkuQ.RvrVSMrdAzXA.h.BWSmvB6NkAIaEXVd5rUQ7E4RzwCyq';
+    // Store prices found by the price checker, in a document of their own. Empty turns the feature off.
+    const PRICES_URL = 'https://api.jsonbin.io/v3/b/6b34519627a63f3294e1e7ff';
+    const PRICE_MAX_AGE = 48 * 3600e3;
     // The site root, worked out from where this script lives, so links work on localhost and on GitHub Pages
     const ROOT = (() => { try { return new URL('.', document.currentScript.src).href; } catch { return `${location.origin}/`; } })();
     const PAGE = document.body.dataset.page || 'home';
@@ -22,12 +25,13 @@
         { id: '100', label: '$100+', words: '$100 or more', min: 100, max: Infinity, flavor: "A dragon's hoard" }
     ];
     const NO_AREA = '_none';
-    const WORLD_COLORS = ['#7CFF9B', '#FFD23F', '#FF7F7F', '#4FD8FF', '#FF9DE2', '#B79CFF', '#FFBF7F', '#7FE3D0'];
+    const WORLD_COLORS = ['#7CFF9B', '#FFD23F', '#FF7F7F', '#4FD8FF', '#B79CFF', '#FFBF7F', '#7FE3D0'];
 
     // State
     let record = {}, items = [], projects = [];
     let live = [], ranks = new Map(); // live = gifts visitors can see, best first; ranks: id -> { rank, tier }
     let offline = false;
+    let prices = new Map(); // id -> { price, sale, ref, isList, at }, only for gifts with a recent store price
     const ui = { how: false, quiz: { step: 0, page: 0 } };
 
     // Utils
@@ -230,6 +234,46 @@
         }
     };
 
+    // Short fingerprint of a link, so a price found at an old link is dropped when the link changes
+    const linkKey = s => {
+        let h = 0x811c9dc5;
+        for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 0x01000193);
+        return (h >>> 0).toString(36);
+    };
+
+    // Store prices are kept beside the gifts, never copied into them, so a save can't write a sale price into the list.
+    // Anything missing, old or odd is skipped and the gift shows its normal price.
+    const applyPrices = raw => {
+        prices = new Map();
+        const all = raw && typeof raw.prices === 'object' && raw.prices ? raw.prices : {};
+        items.forEach(it => {
+            const p = Object.hasOwn(all, it.id) ? all[it.id] : null;
+            if (typeof p?.p !== 'number' || p.k !== linkKey(it.url)) return;
+            const price = toPrice(p.p), ref = toPrice(p.w), at = Number(p.t) * 60000, age = Date.now() - at;
+            if (!price || !(age < PRICE_MAX_AGE && age > -3600e3)) return;
+            prices.set(it.id, { price, at, sale: p.s === 1, ref: ref > price ? ref : 0, isList: p.l === 1 });
+        });
+    };
+    const fetchPrices = async () => {
+        if (!PRICES_URL || PAGE.startsWith('admin')) return null;
+        try {
+            const saved = JSON.parse(session.get('wl-prices') || 'null');
+            if (saved && Date.now() - saved.got < 30 * 60000) return saved.data;
+        } catch {}
+        try {
+            const res = await fetch(`${PRICES_URL}/latest`, { headers: { 'X-Access-Key': KEY }, cache: 'no-store', signal: AbortSignal.timeout(4000) });
+            if (!res.ok) return null;
+            const data = (await res.json()).record;
+            session.set('wl-prices', JSON.stringify({ got: Date.now(), data }));
+            return data;
+        } catch { return null; }
+    };
+    const costOf = it => prices.get(it.id)?.price ?? it.price;
+    const onSale = it => prices.get(it.id)?.sale === true;
+    const percentOff = it => { const p = prices.get(it.id); return p?.sale && p.ref ? Math.min(99, Math.round((1 - p.price / p.ref) * 100)) : 0; };
+    const savedOn = it => { const p = prices.get(it.id); return p?.sale && p.ref ? Math.round((p.ref - p.price) * 100) / 100 : 0; };
+    const byDiscount = (a, b) => percentOff(b) - percentOff(a) || a.pos - b.pos;
+
     // Every write re-reads the latest copy, applies one change, and writes it back, so a tab that has been
     // open for a week can't roll back other people's purchases. Writes run one at a time.
     // fn edits the fresh record in place; returning false means "nothing to write".
@@ -300,7 +344,19 @@
     const areaKey = it => it.project || NO_AREA;
     const areaName = id => (id === NO_AREA ? 'Other gifts' : projects.find(p => p.id === id)?.name || id);
     const bandOf = id => BANDS.find(b => b.id === (id || '')) || BANDS[0];
-    const inBand = (it, band) => it.price >= band.min && it.price < band.max;
+    const inBand = (it, band) => costOf(it) >= band.min && costOf(it) < band.max;
+    // The sale bar: full width is the usual price, and the pink piece broken off the end is the saving, to scale.
+    // size is '' (thin), 'is-mid' or 'is-big'; label is ready-made HTML that sits on the unbroken part.
+    const saleBar = (off, { size = '', color = '', label = '' } = {}) => (off
+        ? `<span class="sale-bar ${size}" style="--off:${off}%${color ? `;--bar:${color}` : ''}"><span class="sale-pay">${label}</span><span class="sale-cut" aria-hidden="true"></span></span>` : '');
+    // Past this discount the unbroken part is too short to hold a price
+    const LABEL_MAX_OFF = 60;
+    const usualPrice = p => `${p.isList ? 'list price' : 'usually'} ${money(p.ref)}`;
+    const offText = it => (percentOff(it) ? `${percentOff(it)}% off` : 'On sale');
+    const priceTag = it => {
+        const p = prices.get(it.id);
+        return `<span class="row-price">${money(costOf(it))}${p?.sale && p.ref ? ` <span class="row-usual">${usualPrice(p)}</span>` : ''}</span>`;
+    };
 
     const topbar = ({ title, cls = '', sub = '', back = true, extra = '' }) => `<header class="topbar">
             ${back ? `<a class="back" href="${link('')}">◀ CHANGE VIEW</a>` : ''}
@@ -330,14 +386,16 @@
 
     const giftRow = it => {
         const r = ranks.get(it.id);
-        return `<button class="row" type="button" data-action="open" data-id="${esc(it.id)}">
+        const sale = onSale(it);
+        return `<button class="row${sale ? ' is-sale' : ''}" type="button" data-action="open" data-id="${esc(it.id)}">
                 <span class="row-media">${photo(it)}</span>
                 <span class="row-body">
-                    <span class="row-meta"><span class="rank">#${r.rank}</span>${badge(r.tier)}<span class="tname">${TIER_NAMES[r.tier]}</span></span>
+                    <span class="row-meta"><span class="rank">#${r.rank}</span>${badge(r.tier)}<span class="tname">${TIER_NAMES[r.tier]}</span>${sale ? `<strong class="row-off">${offText(it)}</strong>` : ''}</span>
                     <span class="row-title clamp2">${esc(it.title)}</span>
                     ${it.why ? `<span class="row-why clamp2">${esc(it.why)}</span>` : ''}
-                    <span class="row-price">${money(it.price)}</span>
+                    ${priceTag(it)}
                 </span>
+                ${saleBar(percentOff(it))}
             </button>`;
     };
 
@@ -348,7 +406,7 @@
 
     // Pages
     const pages = {};
-    const layouts = { home: 'is-narrow', quiz: 'is-narrow', bought: 'is-narrow', top: 'is-wide', hobbies: 'is-wide', value: 'is-wide' };
+    const layouts = { home: 'is-narrow', quiz: 'is-narrow', bought: 'is-narrow', top: 'is-wide', deals: 'is-wide', hobbies: 'is-wide', value: 'is-wide' };
 
     const PATHS = [
         { to: 'top/', label: 'Order by most wanted', hint: 'Every gift, from #1 on down', bg: '#2A1E2E',
@@ -360,6 +418,18 @@
         { to: 'quiz/', label: 'Help me choose with a quiz', hint: '3 quick questions, 3 gift ideas', bg: '#14301E',
             icon: '<path fill="#7CFF9B" d="M2 0h5v1h-5zM1 1h2v1h-2zM6 1h2v1h-2zM5 2h2v1h-2zM4 3h2v1h-2zM3 4h2v2h-2zM3 7h2v2h-2z"/>' }
     ];
+
+    // The sale path only shows up when something is on sale
+    const salePath = () => {
+        const deals = live.filter(onSale).sort(byDiscount), best = deals[0];
+        if (!best) return '';
+        const off = percentOff(best);
+        return `<a class="path path-sale" href="${link('deals/')}">
+                    <span class="path-text"><span class="path-label">${giftsWord(deals.length)} cost${deals.length === 1 ? 's' : ''} less today</span>
+                        <span class="path-hint clamp2">${off ? `Biggest drop, ${off}% off: ${esc(best.title)}` : esc(best.title)}</span></span>
+                    ${saleBar(off, { size: 'is-mid', label: off <= LABEL_MAX_OFF ? money(costOf(best)) : '' })}
+                </a>`;
+    };
 
     pages.home = () => `<div class="home">
             <div class="title-block">
@@ -373,6 +443,7 @@
                 <h2>How do you want to browse my wishlist?</h2>
             </div>
             <nav class="paths" aria-label="Ways to browse">
+                ${salePath()}
                 ${PATHS.map(p => `<a class="path" href="${link(p.to)}">
                     <span class="path-icon" style="background:${p.bg}"><svg viewBox="0 0 9 9" shape-rendering="crispEdges" aria-hidden="true">${p.icon}</svg></span>
                     <span class="path-text"><span class="path-label">${p.label}</span><span class="path-hint">${p.hint}</span></span>
@@ -399,7 +470,7 @@
             ${groups.map(g => `<section class="tier-group" aria-labelledby="tier-${g.l}">
                 <div class="tier-head">
                     <div class="tier-block t-${g.l}" aria-hidden="true">${g.l}</div>
-                    <div><h2 id="tier-${g.l}">${g.l} · ${g.name}</h2><span class="tier-range">RANKS #${g.from}–${g.to}</span></div>
+                    <div><h2 id="tier-${g.l}">${g.l} · ${g.name}</h2><span class="tier-range">RANKS #${g.from}–${g.to}</span>${g.list.some(onSale) ? `<span class="tier-sale">${g.list.filter(onSale).length} on sale</span>` : ''}</div>
                 </div>
                 <div class="rows">${g.list.map(giftRow).join('')}</div>
             </section>`).join('')}
@@ -407,21 +478,63 @@
             ${listFoot(`Showing ${giftsWord(shown.length)}. Bought gifts are hidden automatically.`)}`;
     };
 
+    const SORTS = [
+        { id: '', label: 'Biggest % off', by: byDiscount },
+        { id: 'saved', label: 'Most dollars off', by: (a, b) => savedOn(b) - savedOn(a) || a.pos - b.pos },
+        { id: 'wanted', label: 'Most wanted', by: byPos }
+    ];
+
+    pages.deals = () => {
+        const sort = SORTS.find(s => s.id === (params().get('sort') || '')) || SORTS[0];
+        const deals = live.filter(onSale).sort(sort.by);
+        const row = (it, k) => {
+            const p = prices.get(it.id), off = percentOff(it), r = ranks.get(it.id);
+            const inBar = off > 0 && off <= LABEL_MAX_OFF;
+            const usual = usualPrice(p);
+            return `<button class="row is-sale deal${k ? '' : ' is-first'}" type="button" data-action="open" data-id="${esc(it.id)}">
+                    <span class="row-media">${photo(it)}</span>
+                    <span class="row-body">
+                        <span class="row-meta"><span class="deal-off">${off ? `${off}%<small> OFF</small>` : 'SALE'}</span><span class="deal-rank"><span class="rank">#${r.rank}</span>${badge(r.tier)}</span></span>
+                        <span class="row-title clamp2">${esc(it.title)}</span>
+                        ${inBar ? '' : `<span class="row-price">Now ${money(p.price)}</span>`}
+                        ${p.ref ? `<span class="deal-save">${usual[0].toUpperCase()}${usual.slice(1)}. <strong>You save ${money(savedOn(it))}.</strong></span>` : ''}
+                    </span>
+                    ${saleBar(off, { size: k ? 'is-mid' : 'is-big', label: inBar ? `<span class="sr-only">Now </span>${money(p.price)}` : '' })}
+                </button>`;
+        };
+        return `${topbar({
+                title: 'ON SALE',
+                cls: 'is-pink',
+                sub: 'The whole bar is the usual price. The pink piece that broke off is what you save.',
+                extra: deals.length > 1 ? `<div class="chips" role="group" aria-label="Sort by">${SORTS.map(s =>
+                    `<button class="chip" type="button" data-action="sort" data-sort="${s.id}" aria-pressed="${s === sort}">${s.label}</button>`).join('')}</div>` : ''
+            })}
+            <div class="rows deals">${deals.map(row).join('')}</div>
+            ${deals.length ? '' : emptyBox('Nothing is on sale right now. Prices are checked about once a day.')}
+            ${listFoot("Prices are checked about once a day. A sale can end any time, so look at the store's price before you buy.")}`;
+    };
+
     const worldList = () => areaCounts().map(([id, count], k) => {
         const proj = projects.find(p => p.id === id);
-        return { id, count, n: k + 1, c: WORLD_COLORS[k % WORLD_COLORS.length], name: areaName(id), d: proj?.description || '' };
+        return { id, count, n: k + 1, c: WORLD_COLORS[k % WORLD_COLORS.length], name: areaName(id), d: proj?.description || '', deals: live.filter(i => areaKey(i) === id && onSale(i)).sort(byDiscount) };
     });
 
+    const worldSale = w => {
+        const n = w.deals.length, off = n ? percentOff(w.deals[0]) : 0;
+        return n ? `<strong class="world-sale">${n} on sale${off ? `, ${n > 1 ? 'up to ' : ''}${off}% off` : ''}</strong>` : '';
+    };
+
     pages.hobbies = () => {
-        const p = params(), worlds = worldList();
+        const p = params(), worlds = worldList(), best = w => (w.deals.length ? percentOff(w.deals[0]) : 0);
         const cur = worlds.find(w => w.id === p.get('world'));
         if (!cur) {
-            return `${topbar({ title: 'WORLD SELECT', sub: 'Order by area of interest. Each world is one of my hobbies or projects. Pick one to see its gifts.' })}
+            return `${topbar({ title: 'WORLD SELECT', sub: `Order by area of interest. Each world is one of my hobbies or projects. Pick one to see its gifts.${worlds.some(best) ? ' A broken bar means something in there is on sale.' : ''}` })}
                 <div class="worlds">${worlds.map(w => `<button class="world" type="button" data-action="world" data-world="${esc(w.id)}">
-                        <span class="world-band" style="background:${w.c}" aria-hidden="true"></span>
+                        <span class="world-band" aria-hidden="true">${saleBar(best(w), { color: w.c }) || `<span class="world-solid" style="background:${w.c}"></span>`}</span>
                         <span class="world-num" style="color:${w.c}">WORLD ${w.n}</span>
                         <span class="world-name">${esc(w.name)}</span>
                         <span class="world-count">${giftsWord(w.count)}</span>
+                        ${worldSale(w)}
                     </button>`).join('')}</div>
                 ${worlds.length ? '' : emptyBox('The list is empty right now.')}
                 ${listFoot('Bought gifts are hidden automatically.')}`;
@@ -443,30 +556,35 @@
     };
 
     // Power: how much I want it (squared, so wants count extra) divided by the price
-    const power = it => {
+    const power = (it, cost = costOf(it)) => {
         const want = live.length + 1 - ranks.get(it.id).rank;
-        return it.price > 0 ? (want * want) / it.price : 0;
+        return cost > 0 ? (want * want) / cost : 0;
     };
 
     pages.value = () => {
         const p = params(), band = bandOf(p.get('price')), area = p.get('area') || '';
-        const priced = live.filter(i => i.price > 0);
-        const max = Math.max(1e-9, ...priced.map(power));
+        const priced = live.filter(i => costOf(i) > 0);
+        const max = Math.max(1e-9, ...priced.map(i => power(i)));
+        const score = (it, cost) => Math.max(1, Math.round((99 * power(it, cost)) / max));
         const shown = priced.filter(i => inBand(i, band) && (!area || areaKey(i) === area)).sort((a, b) => power(b) - power(a));
         const row = it => {
             const r = ranks.get(it.id);
-            const pw = Math.max(1, Math.round((99 * power(it)) / max));
-            const lit = Math.max(1, Math.ceil(pw / 10));
+            const pw = score(it), off = percentOff(it);
+            // What the gift would score at its usual price; the rest of its power comes from the sale
+            const usual = off ? score(it, prices.get(it.id).ref) : pw;
+            const lit = Math.max(1, Math.ceil(pw / 10)), own = Math.max(1, Math.ceil(usual / 10));
             const level = lit >= 7 ? 'is-hi' : lit >= 4 ? 'is-mid' : 'is-lo';
             return `<button class="row prow" type="button" data-action="open" data-id="${esc(it.id)}">
                     <span class="power"><span class="power-label">POWER ${pw}</span>
-                        <span class="power-bar ${level}" aria-hidden="true">${Array.from({ length: 10 }, (_, k) => `<span${k < lit ? ' class="on"' : ''}></span>`).join('')}</span></span>
+                        <span class="power-bar ${level}" aria-hidden="true">${Array.from({ length: 10 }, (_, k) => `<span${k < own ? ' class="on"' : k < lit ? ' class="boost"' : ''}></span>`).join('')}</span></span>
+                    ${pw > usual ? `<strong class="power-sale">+${pw - usual} power from the ${off}% off sale</strong>` : onSale(it) ? `<strong class="power-sale">${offText(it)}</strong>` : ''}
                     <span class="prow-main">
                         <span class="row-media">${photo(it)}</span>
                         <span class="row-body">
-                            <span class="prow-price"><span class="row-price">${money(it.price)}</span><span class="for">for my <strong>#${r.rank}</strong></span>${badge(r.tier)}</span>
+                            <span class="prow-price">${priceTag(it)}</span>
                             <span class="row-title clamp2">${esc(it.title)}</span>
                             ${it.why ? `<span class="row-why clamp2">${esc(it.why)}</span>` : ''}
+                            <span class="prow-rank">My <span class="rank">#${r.rank}</span>${badge(r.tier)}</span>
                         </span>
                     </span>
                 </button>`;
@@ -474,7 +592,7 @@
         return `${topbar({
                 title: 'POWER-UPS',
                 cls: 'is-gold',
-                sub: "Best bang for the buck. Gifts I really want that don't cost much float to the top.",
+                sub: `Best bang for the buck. Gifts I really want that don't cost much float to the top.${shown.some(percentOff) ? " Pink is extra power a gift has only while it's on sale." : ''}`,
                 extra: `<button class="how-btn" type="button" data-action="how" aria-expanded="${ui.how}">${ui.how ? 'Hide how it works' : 'How is this scored?'}</button>
                     ${ui.how ? `<div class="how-box">Every gift earns power from how high it is on my most-wanted list (higher ranks earn a lot more), divided by its price. So a cheap gift near the top beats a pricey gift that's only a little higher.</div>` : ''}
                     <div class="filters">${priceChips(band.id)}${areaSelect(area)}</div>`
@@ -644,6 +762,17 @@
     const sheet = $('sheet');
     let sheetId = null, sheetMode = 'view', justBought = null;
 
+    const priceNote = it => {
+        const p = prices.get(it.id);
+        if (!p) return '';
+        const when = new Date(p.at), today = when.toDateString() === new Date().toDateString();
+        const checked = `Price checked ${today ? 'today' : when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}.`;
+        if (!p.sale) return `<p class="price-note">${checked}</p>`;
+        const usual = p.ref ? usualPrice(p) : '';
+        return `${saleBar(percentOff(it), { size: 'is-mid' })}
+                <p class="price-note">${usual ? `${usual[0].toUpperCase()}${usual.slice(1)}. <strong>You save ${money(savedOn(it))}.</strong> ` : ''}${checked} Sales can end any time.</p>`;
+    };
+
     const renderSheet = () => {
         const it = items.find(i => i.id === sheetId);
         if (!it) return sheet.close();
@@ -676,7 +805,8 @@
                     ${area ? `<span class="area">${esc(area)}</span>` : ''}
                 </div>
                 <h2 class="sheet-title" id="sheet-title">${esc(it.title)}</h2>
-                <p class="sheet-price"><strong>${money(it.price)}</strong>${vendor ? `<span>at ${esc(vendor)}</span>` : ''}</p>
+                <p class="sheet-price"><strong>${money(costOf(it))}</strong>${vendor ? `<span>at ${esc(vendor)}</span>` : ''}${onSale(it) ? `<b class="sheet-off">${offText(it)}</b>` : ''}</p>
+                ${priceNote(it)}
                 ${it.why ? `<div class="sheet-section"><h3 style="color:var(--green)">WHY I WANT IT</h3><p>${esc(it.why)}</p></div>` : ''}
                 ${it.notes ? `<div class="sheet-section is-note"><h3 style="color:var(--gold)">GOOD TO KNOW</h3><p>${esc(it.notes)}</p></div>` : ''}
                 ${actions}
@@ -752,6 +882,7 @@
         'confirm-buy': el => { if (!el.disabled) confirmBuy(el); },
         'undo-mine': el => { if (!el.disabled && justBought) undoMine(el); },
         price: el => { setParams({ price: el.dataset.band }); renderPage(); },
+        sort: el => { setParams({ sort: el.dataset.sort }); renderPage(); },
         world: el => { setParams({ world: el.dataset.world, price: null }, true, { world: true }); renderPage(); window.scrollTo(0, 0); },
         worlds: () => { if (history.state?.world) history.back(); else { setParams({ world: null, price: null }); renderPage(); } },
         how: () => { ui.how = !ui.how; renderPage(); },
@@ -833,7 +964,8 @@
     const init = async () => {
         bind();
         app.innerHTML = '<div class="loading" role="status"><div class="loading-bar" aria-hidden="true"><span></span><span></span><span></span><span></span></div>LOADING…</div>';
-        await load();
+        const [, storePrices] = await Promise.all([load(), fetchPrices()]);
+        applyPrices(storePrices);
         renderPage();
         // A message carried over from the previous page, like "Changes saved"
         const note = session.get('wl-flash');
